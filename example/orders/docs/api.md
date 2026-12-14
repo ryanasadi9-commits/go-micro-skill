@@ -47,7 +47,17 @@ The key and order ID limits are part of the contract: they may be relaxed, never
 
 - HTTP request bodies are one JSON object with only the fields in `api/openapi.yaml`. An unknown field, a second object or a wrong type gets `INVALID_JSON`, which catches typos in field names.
 - Place and Cancel need an idempotency key: the `Idempotency-Key` header over HTTP, the `idempotency_key` field over gRPC.
-- The request ID in gRPC's `meta.request_id`, 1 to 64 characters from `A-Z a-z 0-9 . _ -`, comes back in the response and appears in the service's logs. Any other value is ignored. It is for correlation only.
+- The request ID in gRPC's `meta.request_id`, 1 to 64 characters from `A-Z a-z 0-9 . _ -`, comes back in the response and appears in the service's logs. Any other value is ignored, and the response's is empty. It is for correlation only and never identifies the caller.
+
+## Order statuses
+
+| HTTP | gRPC | Meaning |
+|---|---|---|
+| `PLACED` | `ORDER_STATUS_PLACED` | Placed, and neither paid nor cancelled. The only status that Cancel accepts. |
+| `PAID` | `ORDER_STATUS_PAID` | Paid. Final. No operation sets it yet. |
+| `CANCELLED` | `ORDER_STATUS_CANCELLED` | Cancelled by the customer. Final. |
+
+gRPC's zero value, `ORDER_STATUS_UNSPECIFIED`, is never sent. Treat a status you do not know as an unknown state.
 
 ## Errors
 
@@ -110,7 +120,6 @@ There is no list operation, so nothing is paginated.
 - The version is in the HTTP path (`/v1/`) and the protobuf package (`orders.v1`). Within a version, fields, values, reasons and routes are never renamed, removed or reused.
 - New response fields, new error reasons and new statuses may appear within a version. Ignore fields you do not know, handle an unknown reason by its status code, and treat an unknown status as an unknown state.
 - New request fields are optional. The HTTP server rejects fields it does not know, so send only the fields of the version you call.
-- `PAID` exists in the schema but no operation sets it yet.
 
 ## Examples
 
@@ -329,7 +338,7 @@ WWW-Authenticate: Bearer
 
 ## RPC guide (gRPC)
 
-The gRPC API serves the same use cases as HTTP: `orders.v1.OrderService` in [`orders/v1/orders.proto`](../../contracts/proto/orders/v1/orders.proto), whose comments document every field. Go clients import `github.com/yourorg/contracts/gen/orders/v1`.
+The gRPC API serves the same use cases as HTTP: `orders.v1.OrderService` in [`orders/v1/orders.proto`](../../contracts/proto/orders/v1/orders.proto). The proto has no comments: its names and this guide describe it. Go clients import `github.com/yourorg/contracts/gen/orders/v1`.
 
 | RPC | Request | Response | Idempotency key |
 |---|---|---|---|
@@ -342,6 +351,22 @@ The gRPC API serves the same use cases as HTTP: `orders.v1.OrderService` in [`or
 - **Deadlines:** set one on every call. The server caps unary calls at `GRPC_CALL_TIMEOUT`.
 - **Connections** last about `GRPC_MAX_CONNECTION_AGE` (30 min, with some jitter), plus a grace of `GRPC_MAX_CONNECTION_AGE_GRACE` (15 s) for the calls in flight. The client reconnects on its own. One connection carries at most `GRPC_MAX_STREAMS_PER_CONN` (100) concurrent calls.
 - **Shutdown:** a draining server reports `NOT_SERVING` on the health service and ends open health watches with `UNAVAILABLE` and reason `SERVER_DRAINING`.
+
+### Fields
+
+A field name means the same in every message that has it.
+
+| Field | Meaning |
+|---|---|
+| `meta` | Correlation data: the `request_id` of [Requests](#requests). |
+| `request_id` | The client's correlation ID. A response echoes it, or leaves it empty when the request's was not valid. |
+| `idempotency_key` | One per intended order or cancellation ([Limits](#limits), [Retries and idempotency](#retries-and-idempotency)). |
+| `items` | The order's items, in the order they were placed. In `PlaceOrderRequest`, that order is part of the request that the key identifies. |
+| `sku` | The product's stock-keeping unit ([Limits](#limits)). |
+| `quantity` | Units of the SKU ([Limits](#limits)). |
+| `order_id` | The ID that `PlaceOrder` generated ([Limits](#limits)). |
+| `status` | The order's status ([Order statuses](#order-statuses)). `PlaceOrder` and `CancelOrder` return the status their first attempt recorded, also on a replay after the order has changed. |
+| `order` | The order as it is now. |
 
 ### Examples
 

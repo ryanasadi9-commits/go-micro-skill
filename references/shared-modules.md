@@ -165,7 +165,6 @@ modules:
 lint:
   use:
     - STANDARD
-    - COMMENTS # every service, RPC, message, field and enum value is documented
 breaking:
   use:
     - FILE
@@ -196,11 +195,7 @@ tool (
 `example/contracts/proto/common/v1/common.proto`
 
 ```proto
-// RequestMeta carries correlation data. It never carries identity: servers
-// take the caller from verified transport credentials.
 message RequestMeta {
-  // Client-chosen correlation ID: 1-64 characters from [A-Za-z0-9._-].
-  // Servers ignore any other value.
   string request_id = 1;
 }
 ```

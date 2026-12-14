@@ -4,7 +4,6 @@ modules:
 lint:
   use:
     - STANDARD
-    - COMMENTS # every service, RPC, message, field and enum value is documented
 breaking:
   use:
     - FILE

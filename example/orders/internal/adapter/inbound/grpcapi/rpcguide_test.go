@@ -52,6 +52,69 @@ func TestRPCGuideMatchesTheService(t *testing.T) {
 	}
 }
 
+func TestRPCGuideDescribesEveryField(t *testing.T) {
+	rows := doccheck.Table(t, doccheck.Section(t, doccheck.Read(t, "docs/api.md"), "Fields"))
+	documented := map[string]bool{}
+	for _, row := range rows {
+		documented[doccheck.Text(row["Field"])] = true
+	}
+	var messages []protoreflect.MessageDescriptor
+	methods := ordersv1.File_orders_v1_orders_proto.Services().ByName("OrderService").Methods()
+	for i := range methods.Len() {
+		messages = append(messages, methods.Get(i).Input(), methods.Get(i).Output())
+	}
+	inContract := fieldNames(messages)
+	for name := range inContract {
+		if !documented[name] {
+			doccheck.Errorf(t, "docs/api.md § Fields does not describe %s", name)
+		}
+	}
+	for name := range documented {
+		if !inContract[name] {
+			doccheck.Errorf(t, "docs/api.md § Fields describes %s, which no message of OrderService has", name)
+		}
+	}
+}
+
+func fieldNames(messages []protoreflect.MessageDescriptor) map[string]bool {
+	names := map[string]bool{}
+	visited := map[protoreflect.FullName]bool{}
+	for len(messages) > 0 {
+		m := messages[len(messages)-1]
+		messages = messages[:len(messages)-1]
+		if visited[m.FullName()] {
+			continue
+		}
+		visited[m.FullName()] = true
+		fields := m.Fields()
+		for i := range fields.Len() {
+			names[string(fields.Get(i).Name())] = true
+			if nested := fields.Get(i).Message(); nested != nil {
+				messages = append(messages, nested)
+			}
+		}
+	}
+	return names
+}
+
+func TestOrderStatusesTableMatchesTheContract(t *testing.T) {
+	rows := doccheck.Table(t, doccheck.Section(t, doccheck.Read(t, "docs/api.md"), "Order statuses"))
+	documented := map[string]bool{}
+	for _, row := range rows {
+		httpName, grpcName := doccheck.Text(row["HTTP"]), doccheck.Text(row["gRPC"])
+		documented[grpcName] = true
+		if got := toProtoStatus(httpName).String(); got != grpcName {
+			doccheck.Errorf(t, "docs/api.md § Order statuses: HTTP %s is gRPC %s, not %s", httpName, got, grpcName)
+		}
+	}
+	values := ordersv1.OrderStatus(0).Descriptor().Values()
+	for i := 1; i < values.Len(); i++ {
+		if name := string(values.Get(i).Name()); !documented[name] {
+			doccheck.Errorf(t, "docs/api.md § Order statuses does not list %s", name)
+		}
+	}
+}
+
 func TestRPCsInvokeTheirUseCases(t *testing.T) {
 	var srv *Server
 	h := start(t, configs.Shutdown{}, func(s *Server) { srv = s })

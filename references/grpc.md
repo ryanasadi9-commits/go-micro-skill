@@ -296,35 +296,31 @@ Apply these to protobuf APIs. HTTP-only services document their routes, schemas,
 `example/contracts/proto/orders/v1/orders.proto`
 
 ```proto
-// OrderService manages a customer's orders. Every RPC requires a bearer
-// token. The tenant and customer come from the token, never from a request.
-//
-// Errors carry a google.rpc.ErrorInfo with domain "orders.yourorg.com" and
-// a reason that clients branch on. The orders service's docs/api.md lists
-// every reason, the permission of every RPC and the limits.
 service OrderService {
-  // PlaceOrder creates an order. A retry with the same idempotency_key and
-  // the same items returns the original order ID and status. A different
-  // request under the same key fails with INVALID_ARGUMENT, reason
-  // IDEMPOTENCY_KEY_REUSED. Requires the permission orders.place.
   rpc PlaceOrder(PlaceOrderRequest) returns (PlaceOrderResponse);
+  rpc CancelOrder(CancelOrderRequest) returns (CancelOrderResponse);
+  rpc GetOrder(GetOrderRequest) returns (GetOrderResponse);
+}
+
+enum OrderStatus {
+  ORDER_STATUS_UNSPECIFIED = 0;
+  ORDER_STATUS_PLACED = 1;
+  ORDER_STATUS_PAID = 2;
+  ORDER_STATUS_CANCELLED = 3;
+}
 // ...
-// PlaceOrderRequest asks to create an order for the caller.
 message PlaceOrderRequest {
-  // Correlation data, echoed in the response.
   common.v1.RequestMeta meta = 1;
-  // 1-100 items. Their order is kept and is part of the request identity.
   repeated OrderItem items = 2;
-  // Client-generated, 1-128 bytes, one per intended order.
   string idempotency_key = 3;
 }
 ```
 
 - One package per major version: `proto/<service>/v1/<service>.proto`, package `<service>.v1`. Split a large API by area, one file and one `grpcapi/<service>.go` per service.
 - In this contract, field 1 is `meta` and business fields start at 2. Credentials travel in transport metadata, never in messages.
-- Fields are `snake_case` with explicit types and units. Keyed requests carry `string idempotency_key`. Instants use `google.protobuf.Timestamp`. Civil dates and schedules use explicit date types.
+- Fields are `snake_case` with explicit types, and a quantity with a unit has it in its name: `amount_minor`, `weight_grams`, `ttl_seconds`. Keyed requests carry `string idempotency_key`. Instants use `google.protobuf.Timestamp`. Civil dates and schedules use explicit date types.
 - Enum values are UPPER_SNAKE, prefixed with the enum name, and start with `<ENUM>_UNSPECIFIED = 0`.
 - Each RPC has its own `<Rpc>Request` and `<Rpc>Response`. Shared shapes get their own messages.
 - Before the first release you may renumber freely. After it, never reuse or renumber a field: mark removed fields `reserved`, and put breaking changes in `v2`.
-- Document each RPC's permission, retry behavior and error reasons, and each field's units, bounds and presence, as above. `buf lint` with the `COMMENTS` category fails on any element without a comment. A short RPC guide in the service's docs adds what a proto comment cannot hold: the permission table, examples and recovery (`example/orders/docs/api.md`, checked by `grpcapi/rpcguide_test.go`).
+- The `.proto` has no comments: its names carry the meaning. The RPC guide in the service's API page carries what names cannot: each RPC's request, response, permission, retry behavior and error reasons; each field's meaning, units, bounds and presence; each enum value's meaning, and what a client does with a value it does not know; then deadlines, connections, examples and recovery. A field name means the same in every message, so the guide describes it once. Tests compare the guide with the generated descriptors, so an RPC, a field or an enum value cannot be added without it (`example/orders/docs/api.md` § RPC guide and § Order statuses, `grpcapi/rpcguide_test.go`).
 - Regenerate in the same change and never edit `gen/`. `buf lint` and `buf breaking` run in CI ([shared-modules](shared-modules.md), [testing](testing.md)).

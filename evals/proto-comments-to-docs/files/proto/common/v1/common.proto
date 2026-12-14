@@ -1,0 +1,19 @@
+syntax = "proto3";
+
+package common.v1;
+
+option go_package = "github.com/acme/payouts-contracts/gen/common/v1;commonv1";
+
+// RequestMeta carries correlation data for a request.
+message RequestMeta {
+  // The request ID. 1-64 characters from [A-Za-z0-9._-]; the server ignores
+  // any other value. Used only to correlate logs, never to identify the
+  // caller.
+  string request_id = 1;
+}
+
+// ResponseMeta carries correlation data for a response.
+message ResponseMeta {
+  // The request ID of the request, or empty if it was not valid.
+  string request_id = 1;
+}

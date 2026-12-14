@@ -21,13 +21,9 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// RequestMeta carries correlation data. It never carries identity: servers
-// take the caller from verified transport credentials.
 type RequestMeta struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// Client-chosen correlation ID: 1-64 characters from [A-Za-z0-9._-].
-	// Servers ignore any other value.
-	RequestId     string `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -69,11 +65,9 @@ func (x *RequestMeta) GetRequestId() string {
 	return ""
 }
 
-// ResponseMeta echoes correlation data.
 type ResponseMeta struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// The request's request_id if it was well formed, otherwise empty.
-	RequestId     string `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }

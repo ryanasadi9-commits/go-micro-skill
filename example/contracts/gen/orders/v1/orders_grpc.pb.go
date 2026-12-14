@@ -27,27 +27,9 @@ const (
 // OrderServiceClient is the client API for OrderService service.
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
-//
-// OrderService manages a customer's orders. Every RPC requires a bearer
-// token. The tenant and customer come from the token, never from a request.
-//
-// Errors carry a google.rpc.ErrorInfo with domain "orders.yourorg.com" and
-// a reason that clients branch on. The orders service's docs/api.md lists
-// every reason, the permission of every RPC and the limits.
 type OrderServiceClient interface {
-	// PlaceOrder creates an order. A retry with the same idempotency_key and
-	// the same items returns the original order ID and status. A different
-	// request under the same key fails with INVALID_ARGUMENT, reason
-	// IDEMPOTENCY_KEY_REUSED. Requires the permission orders.place.
 	PlaceOrder(ctx context.Context, in *PlaceOrderRequest, opts ...grpc.CallOption) (*PlaceOrderResponse, error)
-	// CancelOrder cancels a PLACED order. A retry with the same
-	// idempotency_key returns the original result even after the order has
-	// changed. Other states fail with FAILED_PRECONDITION, reason
-	// INVALID_STATUS_TRANSITION. Requires the permission orders.cancel.
 	CancelOrder(ctx context.Context, in *CancelOrderRequest, opts ...grpc.CallOption) (*CancelOrderResponse, error)
-	// GetOrder returns one of the caller's orders, or NOT_FOUND, reason
-	// ORDER_NOT_FOUND, for an order that is absent or belongs to someone
-	// else. Requires the permission orders.read.
 	GetOrder(ctx context.Context, in *GetOrderRequest, opts ...grpc.CallOption) (*GetOrderResponse, error)
 }
 
@@ -92,27 +74,9 @@ func (c *orderServiceClient) GetOrder(ctx context.Context, in *GetOrderRequest, 
 // OrderServiceServer is the server API for OrderService service.
 // All implementations must embed UnimplementedOrderServiceServer
 // for forward compatibility.
-//
-// OrderService manages a customer's orders. Every RPC requires a bearer
-// token. The tenant and customer come from the token, never from a request.
-//
-// Errors carry a google.rpc.ErrorInfo with domain "orders.yourorg.com" and
-// a reason that clients branch on. The orders service's docs/api.md lists
-// every reason, the permission of every RPC and the limits.
 type OrderServiceServer interface {
-	// PlaceOrder creates an order. A retry with the same idempotency_key and
-	// the same items returns the original order ID and status. A different
-	// request under the same key fails with INVALID_ARGUMENT, reason
-	// IDEMPOTENCY_KEY_REUSED. Requires the permission orders.place.
 	PlaceOrder(context.Context, *PlaceOrderRequest) (*PlaceOrderResponse, error)
-	// CancelOrder cancels a PLACED order. A retry with the same
-	// idempotency_key returns the original result even after the order has
-	// changed. Other states fail with FAILED_PRECONDITION, reason
-	// INVALID_STATUS_TRANSITION. Requires the permission orders.cancel.
 	CancelOrder(context.Context, *CancelOrderRequest) (*CancelOrderResponse, error)
-	// GetOrder returns one of the caller's orders, or NOT_FOUND, reason
-	// ORDER_NOT_FOUND, for an order that is absent or belongs to someone
-	// else. Requires the permission orders.read.
 	GetOrder(context.Context, *GetOrderRequest) (*GetOrderResponse, error)
 	mustEmbedUnimplementedOrderServiceServer()
 }

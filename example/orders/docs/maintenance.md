@@ -9,7 +9,7 @@ How to add a use case or an adapter without touching unrelated code, which tests
 | A business rule, such as a new limit | `internal/domain` | `domain/order_test.go`; `application/docs_test.go` checks the limits table |
 | A new use case | `port/inbound/commands`, `service`, the inbound adapters that expose it | `service/order_test.go`, the adapter tests, the docs tests |
 | A new HTTP route | `adapter/inbound/httpapi` and `api/openapi.yaml` | `httpapi/openapi_test.go` |
-| A new RPC | `contracts/proto/orders/v1`, regenerated `contracts/gen`, `adapter/inbound/grpcapi` | `grpcapi/server_test.go` fails until the RPC has a policy; `grpcapi/rpcguide_test.go` until [api.md](api.md#rpc-guide-grpc) lists it and the [use-case table](domain.md#use-cases-from-entry-point-to-outcome) binds it |
+| A new RPC | `contracts/proto/orders/v1`, regenerated `contracts/gen`, `adapter/inbound/grpcapi` | `grpcapi/server_test.go` fails until the RPC has a policy; `grpcapi/rpcguide_test.go` until [api.md](api.md#rpc-guide-grpc) lists it and its new fields, and the [use-case table](domain.md#use-cases-from-entry-point-to-outcome) binds it |
 | A legacy published name, such as an RPC `VoidOrder` kept for older clients of `CancelOrder` | the contract, with the operation marked deprecated; the adapter, with a handler that calls the existing use case; the use-case table and the glossary in [domain.md](domain.md#published-names) | `grpcapi/rpcguide_test.go` or `httpapi/openapi_test.go` until the table binds the name to the use case it invokes. No new use case, so the service and its tests do not change. |
 | Another store | a new package under `adapter/outbound`, `internal/application`, `configs` | `repositorytest.OrderRepository`, run against the new adapter |
 | A new setting | `configs`, the code that uses it | `configs/config_test.go` until [operations.md](operations.md#configuration) lists it |
@@ -31,11 +31,11 @@ A change that needs edits outside these packages is a sign that it changes a gua
 
 | Package | Change |
 |---|---|
-| `contracts/proto/orders/v1/orders.proto` | `rpc MarkOrderPaid(MarkOrderPaidRequest) returns (MarkOrderPaidResponse)`, with `order_id`, `customer_id` and `payment_id` documented; then `buf generate`, `buf lint` and `buf breaking` |
+| `contracts/proto/orders/v1/orders.proto` | `rpc MarkOrderPaid(MarkOrderPaidRequest) returns (MarkOrderPaidResponse)`, with the fields `order_id`, `customer_id` and `payment_id`; then `buf generate`, `buf lint` and `buf breaking` |
 | `internal/port/inbound/commands` | `MarkOrderPaid` on `OrderCommands`, with `MarkOrderPaidCommand` and `MarkOrderPaidResult` |
 | `internal/service` | `MarkOrderPaid`: check the payment ID and the order ID, derive the scoped key from the tenant, `MarkOrderPaid` and the payment ID, then `UpdateOrder` with `o.MoveTo(domain.OrderPaid)` |
 | `internal/adapter/inbound/grpcapi` | the handler, the policy `orders.mark_paid` in `policies`, and `MarkOrderPaid` on the test fake, which records the command like the others |
-| `docs/api.md` | the permissions table, the RPC table and an example |
+| `docs/api.md` | the permissions table, the RPC table, rows for `customer_id` and `payment_id` in the field table, the `PAID` row of the statuses table, and an example |
 | `docs/flows.md` | a `MarkOrderPaid` section, and the lifecycle label of PLACED to PAID |
 | `docs/domain.md` | the glossary, and a row in the use-case table that binds the RPC `MarkOrderPaid` and leaves the HTTP cell empty |
 
@@ -45,7 +45,7 @@ A change that needs edits outside these packages is a sign that it changes a gua
 
 1. `go build ./...` fails until `OrderService` implements the new method.
 2. `TestEveryRegisteredMethodHasAPolicy` fails until the RPC has a policy.
-3. `TestRPCGuideMatchesTheService` and `TestPermissionsTableMatchesThePolicies` fail until [api.md](api.md#rpc-guide-grpc) lists the RPC and its permission.
+3. `TestRPCGuideMatchesTheService` and `TestPermissionsTableMatchesThePolicies` fail until [api.md](api.md#rpc-guide-grpc) lists the RPC and its permission, and `TestRPCGuideDescribesEveryField` until the [field table](api.md#fields) describes `customer_id` and `payment_id`.
 4. `TestRPCsInvokeTheirUseCases` fails until the gRPC test fake records `MarkOrderPaid` and the use-case table binds the RPC to it. `TestUseCaseTableMatchesTheContracts` fails until the table has the row; the empty HTTP cell is fine.
 5. `TestEveryUseCaseHasAFlow` and `TestFlowsShowTheirOwnUseCase` fail until [flows.md](flows.md) has the section, with a diagram that calls `MarkOrderPaid(...)` and shows only reasons the code returns. `TestLifecycleMatchesTheDomain` passes unchanged, because the transition existed.
 6. New tests of your own: the service test for the replay and the wrong status, and a documented example that the docs test replays.
@@ -68,7 +68,7 @@ A new inbound adapter, such as a message consumer, calls `commands.OrderCommands
 | You change | Update in the same change |
 |---|---|
 | A route, a field, a status code | `api/openapi.yaml`, the examples in [api.md](api.md#examples) and the [README](../README.md) |
-| An RPC or a message | `orders.proto` and its comments, regenerated code, [api.md](api.md#rpc-guide-grpc) |
+| An RPC, a field or a status | `orders.proto`, regenerated code, the [RPC guide](api.md#rpc-guide-grpc) and [statuses](api.md#order-statuses) in api.md |
 | An error reason, its kind or its message | the reasons table in [api.md](api.md#errors), or the internal reasons in [operations.md](operations.md#internal-reasons); examples that show the message |
 | A limit | the limits table in [api.md](api.md#limits) and the schema values in `api/openapi.yaml` |
 | A use case or a status change | [flows.md](flows.md), the use-case table in [domain.md](domain.md) |

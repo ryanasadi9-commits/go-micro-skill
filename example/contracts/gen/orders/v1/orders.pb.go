@@ -22,20 +22,13 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// OrderStatus is where an order is in its lifecycle.
 type OrderStatus int32
 
 const (
-	// The zero value, which the server never sends. A client that receives
-	// a status it does not know treats the order's state as unknown.
 	OrderStatus_ORDER_STATUS_UNSPECIFIED OrderStatus = 0
-	// Placed and not yet paid or cancelled. The only status that
-	// CancelOrder accepts.
-	OrderStatus_ORDER_STATUS_PLACED OrderStatus = 1
-	// Paid. No RPC of this service sets it yet.
-	OrderStatus_ORDER_STATUS_PAID OrderStatus = 2
-	// Cancelled by the customer. Final.
-	OrderStatus_ORDER_STATUS_CANCELLED OrderStatus = 3
+	OrderStatus_ORDER_STATUS_PLACED      OrderStatus = 1
+	OrderStatus_ORDER_STATUS_PAID        OrderStatus = 2
+	OrderStatus_ORDER_STATUS_CANCELLED   OrderStatus = 3
 )
 
 // Enum value maps for OrderStatus.
@@ -81,13 +74,10 @@ func (OrderStatus) EnumDescriptor() ([]byte, []int) {
 	return file_orders_v1_orders_proto_rawDescGZIP(), []int{0}
 }
 
-// OrderItem is one item of an order: quantity units of one SKU.
 type OrderItem struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// The product's stock-keeping unit: 1-64 characters from [A-Za-z0-9._-].
-	Sku string `protobuf:"bytes,1,opt,name=sku,proto3" json:"sku,omitempty"`
-	// 1-10000 units.
-	Quantity      int32 `protobuf:"varint,2,opt,name=quantity,proto3" json:"quantity,omitempty"`
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Sku           string                 `protobuf:"bytes,1,opt,name=sku,proto3" json:"sku,omitempty"`
+	Quantity      int32                  `protobuf:"varint,2,opt,name=quantity,proto3" json:"quantity,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -136,15 +126,11 @@ func (x *OrderItem) GetQuantity() int32 {
 	return 0
 }
 
-// Order is an order as the customer sees it.
 type Order struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// The ID the service generated when the order was placed.
-	OrderId string `protobuf:"bytes,1,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
-	// The order's current status.
-	Status OrderStatus `protobuf:"varint,2,opt,name=status,proto3,enum=orders.v1.OrderStatus" json:"status,omitempty"`
-	// The items, in the order in which they were placed.
-	Items         []*OrderItem `protobuf:"bytes,3,rep,name=items,proto3" json:"items,omitempty"`
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	OrderId       string                 `protobuf:"bytes,1,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
+	Status        OrderStatus            `protobuf:"varint,2,opt,name=status,proto3,enum=orders.v1.OrderStatus" json:"status,omitempty"`
+	Items         []*OrderItem           `protobuf:"bytes,3,rep,name=items,proto3" json:"items,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -200,15 +186,11 @@ func (x *Order) GetItems() []*OrderItem {
 	return nil
 }
 
-// PlaceOrderRequest asks to create an order for the caller.
 type PlaceOrderRequest struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// Correlation data, echoed in the response.
-	Meta *v1.RequestMeta `protobuf:"bytes,1,opt,name=meta,proto3" json:"meta,omitempty"`
-	// 1-100 items. Their order is kept and is part of the request identity.
-	Items []*OrderItem `protobuf:"bytes,2,rep,name=items,proto3" json:"items,omitempty"`
-	// Client-generated, 1-128 bytes, one per intended order.
-	IdempotencyKey string `protobuf:"bytes,3,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Meta           *v1.RequestMeta        `protobuf:"bytes,1,opt,name=meta,proto3" json:"meta,omitempty"`
+	Items          []*OrderItem           `protobuf:"bytes,2,rep,name=items,proto3" json:"items,omitempty"`
+	IdempotencyKey string                 `protobuf:"bytes,3,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -264,15 +246,11 @@ func (x *PlaceOrderRequest) GetIdempotencyKey() string {
 	return ""
 }
 
-// PlaceOrderResponse is the order that the idempotency key created.
 type PlaceOrderResponse struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// The request's correlation data.
-	Meta *v1.ResponseMeta `protobuf:"bytes,1,opt,name=meta,proto3" json:"meta,omitempty"`
-	// The new order's ID. A replay returns the same ID.
-	OrderId string `protobuf:"bytes,2,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
-	// Status when the order was placed. A replay returns this original value.
-	Status        OrderStatus `protobuf:"varint,3,opt,name=status,proto3,enum=orders.v1.OrderStatus" json:"status,omitempty"`
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Meta          *v1.ResponseMeta       `protobuf:"bytes,1,opt,name=meta,proto3" json:"meta,omitempty"`
+	OrderId       string                 `protobuf:"bytes,2,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
+	Status        OrderStatus            `protobuf:"varint,3,opt,name=status,proto3,enum=orders.v1.OrderStatus" json:"status,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -328,15 +306,11 @@ func (x *PlaceOrderResponse) GetStatus() OrderStatus {
 	return OrderStatus_ORDER_STATUS_UNSPECIFIED
 }
 
-// CancelOrderRequest asks to cancel one of the caller's orders.
 type CancelOrderRequest struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// Correlation data, echoed in the response.
-	Meta *v1.RequestMeta `protobuf:"bytes,1,opt,name=meta,proto3" json:"meta,omitempty"`
-	// The order to cancel: 1-64 characters from [A-Za-z0-9_-].
-	OrderId string `protobuf:"bytes,2,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
-	// Client-generated, 1-128 bytes, one per intended cancellation.
-	IdempotencyKey string `protobuf:"bytes,3,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Meta           *v1.RequestMeta        `protobuf:"bytes,1,opt,name=meta,proto3" json:"meta,omitempty"`
+	OrderId        string                 `protobuf:"bytes,2,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
+	IdempotencyKey string                 `protobuf:"bytes,3,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -392,15 +366,11 @@ func (x *CancelOrderRequest) GetIdempotencyKey() string {
 	return ""
 }
 
-// CancelOrderResponse is the outcome that the idempotency key recorded.
 type CancelOrderResponse struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// The request's correlation data.
-	Meta *v1.ResponseMeta `protobuf:"bytes,1,opt,name=meta,proto3" json:"meta,omitempty"`
-	// The cancelled order's ID.
-	OrderId string `protobuf:"bytes,2,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
-	// CANCELLED, also on a replay after the order changed again.
-	Status        OrderStatus `protobuf:"varint,3,opt,name=status,proto3,enum=orders.v1.OrderStatus" json:"status,omitempty"`
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Meta          *v1.ResponseMeta       `protobuf:"bytes,1,opt,name=meta,proto3" json:"meta,omitempty"`
+	OrderId       string                 `protobuf:"bytes,2,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
+	Status        OrderStatus            `protobuf:"varint,3,opt,name=status,proto3,enum=orders.v1.OrderStatus" json:"status,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -456,13 +426,10 @@ func (x *CancelOrderResponse) GetStatus() OrderStatus {
 	return OrderStatus_ORDER_STATUS_UNSPECIFIED
 }
 
-// GetOrderRequest asks for one of the caller's orders.
 type GetOrderRequest struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// Correlation data, echoed in the response.
-	Meta *v1.RequestMeta `protobuf:"bytes,1,opt,name=meta,proto3" json:"meta,omitempty"`
-	// The order to return: 1-64 characters from [A-Za-z0-9_-].
-	OrderId       string `protobuf:"bytes,2,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Meta          *v1.RequestMeta        `protobuf:"bytes,1,opt,name=meta,proto3" json:"meta,omitempty"`
+	OrderId       string                 `protobuf:"bytes,2,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -511,13 +478,10 @@ func (x *GetOrderRequest) GetOrderId() string {
 	return ""
 }
 
-// GetOrderResponse holds the order as it is now.
 type GetOrderResponse struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// The request's correlation data.
-	Meta *v1.ResponseMeta `protobuf:"bytes,1,opt,name=meta,proto3" json:"meta,omitempty"`
-	// The order.
-	Order         *Order `protobuf:"bytes,2,opt,name=order,proto3" json:"order,omitempty"`
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Meta          *v1.ResponseMeta       `protobuf:"bytes,1,opt,name=meta,proto3" json:"meta,omitempty"`
+	Order         *Order                 `protobuf:"bytes,2,opt,name=order,proto3" json:"order,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }

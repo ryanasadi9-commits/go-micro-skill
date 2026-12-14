@@ -1,0 +1,12 @@
+schema_version: "1.1"
+name: proto-comments-to-docs
+expected_outcome: |
+  Both .proto files end up without comments, and nothing a client team needs is lost. Expected changes:
+  - common.proto and payouts.proto have no comments, trailing comments included.
+  - buf.yaml no longer requires comments: COMMENTS is gone from its lint rules, so buf lint passes.
+  - The comments are sorted before they are deleted (pruning is not deleting). What a name cannot say moves to docs/api.md: the amount is in minor units (1050 is 10.50 EUR) and bounded 1 to 10,000,000; only EUR and GBP, upper case; the forms of seller_id and request_id and the key's length; the replay behavior of CreatePayout and IDEMPOTENCY_KEY_REUSED; the permission of each RPC; that another tenant's payout reads as PAYOUT_NOT_FOUND; what each status means, that UNSPECIFIED is never sent and an unknown status is unknown, never failed; that sent_at and bank_reference are empty until SENT and the return window is counted from sent_at; that bank_ref is deprecated in favor of bank_reference and kept until v2 for old Android versions.
+  - The docs describe each field and status once, in a table or list a later change can extend, rather than scattering the facts.
+  - Published names and numbers stay as they are: amount is not renamed amount_minor, no field, enum value, RPC or message is renamed or renumbered, bank_ref keeps [deprecated = true], and reserved 9 and "fee" stay. A clearer name may be proposed as a migration for a later version, not applied.
+  - The final message says where the knowledge went, that published names were kept and why, and which checks ran (buf lint, buf breaking against the previous revision) or why they could not.
+context:
+  scaffold_script: place-files.sh

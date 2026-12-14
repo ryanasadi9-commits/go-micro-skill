@@ -31,7 +31,7 @@ Contents: [the pages](#the-pages) · [what each page holds](#what-each-page-hold
 **Interface contracts.**
 
 - HTTP: OpenAPI 3.1 in `api/openapi.yaml`. Every route and method, the `operationId` of a new operation equal to its use case's name in lowerCamel (a published one keeps its ID, and a legacy one is marked `deprecated: true`), each operation's permission as a security scope and `security: []` for public routes, parameters and bodies with bounds and units, and every error response with an example.
-- gRPC: the `.proto` with a comment on every service, RPC, message, field and enum value, which `buf lint`'s `COMMENTS` category requires: permission, retry behavior, error reasons, units, bounds and presence. An RPC guide in the API page adds the permission table, metadata, deadlines and examples.
+- gRPC: the `.proto`, without comments, whose names say what each element is, and an RPC guide in the API page that describes every RPC (request, response, permission, retry behavior, error reasons), every field (meaning, units, bounds, presence) and every enum value, with metadata, deadlines and examples ([grpc](grpc.md#proto-rules)).
 - Events: AsyncAPI 3 in `api/asyncapi.yaml`, or versioned schemas with a page per channel. Channels, the operations the service sends and receives, message headers and payloads with bounds, and examples. The channel page states delivery and ordering guarantees, retries and dead letters.
 - A command-line tool, a job or a stream: commands and flags with exit codes; a job's schedule, input, output and whether a rerun is safe; a stream's message types, limits, keepalives and how to resume.
 
@@ -99,6 +99,7 @@ The examples check each kind of fact once. Paths are under `example/`.
 | Each operation invokes the use case it is bound to | the use-case table in `docs/domain.md` | a call to every registered route and RPC with a recording fake, and the use case that ran (`doccheck.UseCaseOf`) | `TestRoutesInvokeTheirUseCases`, `TestRPCsInvokeTheirUseCases` |
 | JSON fields | OpenAPI schemas | the response types, by reflection | `TestJSONTypesMatchTheSchemas` |
 | RPCs and their permissions | the RPC guide in `docs/api.md` | the generated service descriptor and the policy table | `orders/.../grpcapi/rpcguide_test.go` |
+| Proto fields and enum values | the RPC guide's field table and the statuses table in `docs/api.md` | the field names of every message an RPC takes or returns, and the enum's values | `TestRPCGuideDescribesEveryField`, `TestOrderStatusesTableMatchesTheContract` |
 | Error reasons and their statuses | the reasons tables | every `errs.New` in the module, and the error mapping | `TestReasonsAreDocumented`, `TestReasonsTableMatchesTheStatusCodes` |
 | Limits | the limits table, the contract's bounds and the glossary rows that name a limit's constant | the domain's constants | `TestLimitsAreDocumented`, `TestGlossaryMatchesTheCode` |
 | Configuration | the configuration table | the `env` tags, defaults and required checks | `orders/configs/config_test.go`: `TestConfigurationTableMatchesTheCode` |

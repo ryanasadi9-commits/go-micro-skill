@@ -166,7 +166,7 @@ func TestOrderRepositoryContract(t *testing.T) {
 
 ### Docs that fail when they drift
 
-A drift test reads a fact from the docs or a contract and compares it with the code it describes: the routes and permissions in `api/openapi.yaml` with the route table, the RPC guide with the generated service descriptor, the reasons table with every `errs.New`, the configuration table with `configs`, a documented example by sending it to the real handler. It sits next to the code the fact comes from, and its failure names the page to update. [documentation](documentation.md#keep-the-docs-true) lists the checks and the validators for schemas, diagrams and links.
+A drift test reads a fact from the docs or a contract and compares it with the code it describes: the routes and permissions in `api/openapi.yaml` with the route table, the RPC guide with the generated descriptors (RPCs, fields, enum values), the reasons table with every `errs.New`, the configuration table with `configs`, a documented example by sending it to the real handler. It sits next to the code the fact comes from, and its failure names the page to update. [documentation](documentation.md#keep-the-docs-true) lists the checks and the validators for schemas, diagrams and links.
 
 ### Time without sleeping
 
