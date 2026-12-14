@@ -1,0 +1,391 @@
+# The HTTP contract of the orders service: routes, permissions, fields,
+# limits and responses. httpapi/openapi_test.go compares it with the route
+# table and the JSON types, and docs/api.md explains how to use it.
+openapi: 3.1.0
+info:
+  title: Orders API
+  version: 1.0.0
+  description: >-
+    Place, cancel and read the verified caller's orders. Every operation
+    acts for the customer and tenant named in the caller's token, and an
+    order of anyone else reads as not found. docs/api.md explains the
+    permissions, limits, error reasons, retries and compatibility rules.
+  license:
+    name: Proprietary
+    identifier: LicenseRef-Proprietary
+servers:
+  - url: /
+    description: The deployment decides the host; paths are relative to it.
+tags:
+  - name: orders
+    description: The customer's orders.
+  - name: health
+    description: Probes for the platform. They need no credential.
+paths:
+  /v1/orders:
+    post:
+      operationId: placeOrder
+      summary: Place an order
+      description: >-
+        Creates an order in status PLACED. Send a new Idempotency-Key for
+        each new order and the same key for every retry of it: a retry with
+        the same key and items returns the first order instead of creating
+        another.
+      tags: [orders]
+      security:
+        - bearerAuth: [orders.place]
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlaceOrderRequest"
+            example:
+              items:
+                - sku: BOOK-42
+                  quantity: 2
+      responses:
+        "201":
+          description: >-
+            The order was placed, or this is a retry of a request that
+            placed it. A retry returns the order's status at creation.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderOutcome"
+              example:
+                order_id: N7QK4XW2RZ5TBJ3MVE6HCYDAPL
+                status: PLACED
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+        "504":
+          $ref: "#/components/responses/Timeout"
+  /v1/orders/{id}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/OrderID"
+    post:
+      operationId: cancelOrder
+      summary: Cancel an order
+      description: >-
+        Moves a PLACED order to CANCELLED. Only a PLACED order can be
+        cancelled. The request has no body. A retry with the same
+        Idempotency-Key returns the first outcome, even after the order
+        changed again.
+      tags: [orders]
+      security:
+        - bearerAuth: [orders.cancel]
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: The order is cancelled, or this is a retry of a request that cancelled it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderOutcome"
+              example:
+                order_id: N7QK4XW2RZ5TBJ3MVE6HCYDAPL
+                status: CANCELLED
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+        "504":
+          $ref: "#/components/responses/Timeout"
+  /v1/orders/{id}:
+    parameters:
+      - $ref: "#/components/parameters/OrderID"
+    get:
+      operationId: getOrder
+      summary: Read an order
+      tags: [orders]
+      security:
+        - bearerAuth: [orders.read]
+      responses:
+        "200":
+          description: The order with its current status and items.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+              example:
+                order_id: N7QK4XW2RZ5TBJ3MVE6HCYDAPL
+                status: PLACED
+                items:
+                  - sku: BOOK-42
+                    quantity: 2
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+        "504":
+          $ref: "#/components/responses/Timeout"
+  /livez:
+    get:
+      operationId: livez
+      summary: Liveness probe
+      description: Answers while the process runs, including during a drain.
+      tags: [health]
+      security: []
+      responses:
+        "204":
+          description: The process is running.
+  /readyz:
+    get:
+      operationId: readyz
+      summary: Readiness probe
+      description: >-
+        Answers 204 once the HTTP server is serving and 503 from the
+        moment a drain starts. It does not check the database.
+      tags: [health]
+      security: []
+      responses:
+        "204":
+          description: Ready for traffic.
+        "503":
+          description: Not ready, because the server is starting or draining. There is no body.
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >-
+        A JWT from the configured issuer. The sub claim names the customer,
+        tenant_id the tenant and permissions the operations the caller may
+        perform: orders.place, orders.cancel and orders.read.
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: >-
+        Identifies one intent of the caller, such as a UUID. Counted in
+        bytes. Keys are scoped to the tenant, the customer and the
+        operation, so the same key may be used once for placeOrder and once
+        for cancelOrder.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+      example: 5f1c7e0a-9a4b-4c1e-8f7d-2b6a1e3c9d40
+    OrderID:
+      name: id
+      in: path
+      required: true
+      description: The order's ID, as placeOrder returned it.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 64
+        pattern: "^[A-Za-z0-9_-]+$"
+      example: N7QK4XW2RZ5TBJ3MVE6HCYDAPL
+  schemas:
+    PlaceOrderRequest:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          minItems: 1
+          maxItems: 100
+          description: The order's items, kept in this order.
+          items:
+            $ref: "#/components/schemas/OrderItem"
+            # The server rejects unknown fields in what it reads, so the
+            # request closes OrderItem; responses may add fields.
+            unevaluatedProperties: false
+    OrderItem:
+      type: object
+      required: [sku, quantity]
+      properties:
+        sku:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: "^[A-Za-z0-9._-]+$"
+          description: The product's stock-keeping unit.
+        quantity:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 10000
+          description: How many units of the SKU, a whole number.
+    OrderStatus:
+      type: string
+      enum: [PLACED, PAID, CANCELLED]
+      description: >-
+        Where the order is in its lifecycle. No operation of this API sets
+        PAID yet. Treat a status you do not know as an unknown state.
+    OrderOutcome:
+      type: object
+      required: [order_id, status]
+      properties:
+        order_id:
+          type: string
+        status:
+          $ref: "#/components/schemas/OrderStatus"
+    Order:
+      type: object
+      required: [order_id, status, items]
+      properties:
+        order_id:
+          type: string
+        status:
+          $ref: "#/components/schemas/OrderStatus"
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/OrderItem"
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          $ref: "#/components/schemas/ErrorDetail"
+    ErrorDetail:
+      type: object
+      required: [message]
+      properties:
+        reason:
+          type: string
+          description: >-
+            A stable identifier to branch on, such as INVALID_SKU. Absent on
+            401, 403, 500 and 504 responses and when authentication is
+            unavailable. docs/api.md lists every reason.
+        message:
+          type: string
+          description: For people. It may change between releases, so never parse it.
+  responses:
+    InvalidRequest:
+      description: >-
+        The request is invalid, or the order's status does not allow the
+        change. Fix the request before sending it again.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              reason: INVALID_QUANTITY
+              message: quantity must be 1 to 10000
+    Unauthenticated:
+      description: The credential is missing, malformed, expired or not trusted.
+      headers:
+        WWW-Authenticate:
+          description: Always Bearer.
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              message: missing or invalid credentials
+    PermissionDenied:
+      description: The caller lacks the operation's permission.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              message: permission denied
+    NotFound:
+      description: No such order, or it belongs to another customer.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              reason: ORDER_NOT_FOUND
+              message: order not found
+    Conflict:
+      description: >-
+        A concurrent request got in the way, such as one with the same key
+        that has not finished. Nothing was recorded: retry with the same key.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              reason: CONCURRENT_UPDATE
+              message: conflicting concurrent request, retry
+    TooLarge:
+      description: The body is larger than the server accepts (HTTP_MAX_BODY_BYTES).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              reason: REQUEST_TOO_LARGE
+              message: request body is too large
+    Internal:
+      description: An unexpected failure. Retry a keyed request with the same key.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              message: internal error
+    Unavailable:
+      description: >-
+        The database or the identity provider is unavailable. Retry later
+        with the same key.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              reason: UNAVAILABLE
+              message: temporarily unavailable, retry later
+    Timeout:
+      description: >-
+        The request ran out of time on the server. The outcome of a keyed
+        request is unknown: retry with the same key to learn it.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              message: deadline exceeded

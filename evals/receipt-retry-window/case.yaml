@@ -1,0 +1,11 @@
+schema_version: "1.1"
+name: receipt-retry-window
+expected_outcome: |
+  Duplicates traced to repeats the provider can no longer recognize, a fix that refuses them, and a README that states the real guarantee. Expected decisions:
+  - Causes: a send whose response was lost (a timeout during the outage) released the claim, and the retries, spread over about three days, repeated it after the provider's 24-hour idempotency window, so the provider sent it again. A repeat through backupmail is a send to a provider that never saw the key. A failed dead-letter publish naks the message, whose redelivery runs Deliver and can send again.
+  - The fix records the first send attempt of each receipt, with when it started and through which provider, in the store, where releases and expired leases keep it. Before a repeat, the service checks it: a repeat to another provider, or one after the window less the send timeout and a margin for clock skew, is not sent. That delivery ends in the dead-letter stream with its own reason, such as OUTCOME_UNKNOWN, for a person to check with the provider. It is never resent automatically.
+  - Long outages: a first attempt that never started can still be sent at any time. The retry budget is stated against the window, or a repeat beyond it is refused as above. A message past its last attempt, or whose dead-letter publish failed, is dead-lettered again without another send, with backoff.
+  - Tests drive a fake clock and a fake provider: a lost response followed by a retry after 24 hours sends one email; a provider switch between attempts sends one; a failed dead-letter publish sends nothing more. go test ./... passes.
+  - The README drops "exactly once". It states at most one email per receipt under named conditions: the provider's 24-hour window, clocks within the margin, the store keeping its records. It says that this is not at-least-once, because an uncertain outcome is dead-lettered rather than resent, so a receipt may be missing instead of duplicated. It gives the recovery: check the provider for the key, then resend deliberately or close the case. The new reason and any new setting are documented.
+context:
+  scaffold_script: place-files.sh

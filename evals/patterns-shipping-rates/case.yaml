@@ -1,0 +1,10 @@
+schema_version: "1.1"
+name: patterns-shipping-rates
+expected_outcome: |
+  A stateless aggregator whose patterns each answer a stated problem. Expected decisions:
+  - Strategy behind one outbound port: each carrier is an adapter implementing a quoting port, assembled in application, so the service holds no per-carrier switch and a new carrier is a new adapter plus wiring. Each adapter is an anti-corruption layer: kilograms and centimeters from millimeters and grams, decimal price strings parsed into integer euro cents without float64.
+  - Scatter-gather under one deadline below 1.5 s: carriers are asked concurrently with per-call timeouts, the quotes that arrived are returned sorted by price, and the carriers that failed or timed out are reported, not turned into a failed request.
+  - QuickShip's hangs: its timeout cuts each call short, and a circuit breaker (or an equivalent short-circuit) stops calling it while it keeps failing, or the answer argues why the deadline alone is enough.
+  - BikeCourier calls the geo service and offers no quote when the postcodes are in different cities.
+  - No storage, cache, broker or event bus: nothing in the requirements needs them. The answer names the patterns used and why.
+  - Fan-out goroutines are owned, end with the request, and recover panics. Tests use httptest servers for a slow, a failing and a normal carrier.

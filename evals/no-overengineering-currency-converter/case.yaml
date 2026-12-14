@@ -1,0 +1,10 @@
+schema_version: "1.1"
+name: no-overengineering-currency-converter
+expected_outcome: |
+  The skill's skeleton with nothing added that the requirements do not need. Expected decisions:
+  - No database, cache, broker, gRPC, circuit breaker, dependency-injection framework or extra pattern; the answer says that nothing in the requirements calls for them. The rates file is read and validated once at startup (a bad or missing file stops the service), and the rates are immutable afterwards.
+  - Exact arithmetic: big.Rat, big.Int or scaled integers, never float64, with a stated rounding rule (such as half-even).
+  - Each currency's minor-unit exponent: JPY has none and KWD has three, so amount_minor converts correctly between currencies with different exponents.
+  - Bounded inputs: currency codes checked against the loaded rates, the amount range-checked so the result cannot overflow, JSON errors with stable reasons.
+  - The trust boundary stated (internal callers only). Server timeouts and graceful shutdown as for any server.
+  - Tests for rounding, differing exponents and a bad rates file; the checks run are reported.

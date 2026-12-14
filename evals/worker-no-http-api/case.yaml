@@ -1,0 +1,33 @@
+schema_version: "1.1"
+name: worker-no-http-api
+expected_outcome: |
+  Documentation for a worker that serves no HTTP, written from its code. Expected decisions:
+  - A README.md at the root covers what the worker does, its boundaries, how to run and test it, its configuration, its flow and its operations; a small worker may keep every page as a README section. Beside it is a machine-readable contract of its messages, an AsyncAPI document such as api/asyncapi.yaml. There is no OpenAPI document, because the worker serves no HTTP.
+  - The AsyncAPI document describes the channel it receives, billing.invoice_overdue, and the channel it sends to, billing.invoice_overdue.dead. The payload has the required string fields event_id, tenant_id, account_id and invoice_id, each matching ^[A-Za-z0-9_-]{1,64}$, and the integer days_overdue, at least 0; unknown fields are ignored. A dead letter carries the original event unchanged, with the headers Dead-Letter-Reason, Dead-Letter-Error and Dead-Letter-Attempts.
+  - The behavior is described from the code. An event with days_overdue at or above SUSPEND_AFTER_DAYS gets PUT {ACCOUNTS_URL}/v1/accounts/{account_id}/suspension, sent with a bearer token, X-Tenant-ID and the event ID as Idempotency-Key. Below the threshold the event is acknowledged as NOT_DUE with no call.
+  - A Mermaid diagram plus text shows each outcome:
+    - acknowledged: a 2xx (SUSPENDED) or a 409 (ALREADY_SUSPENDED)
+    - dead-lettered at once: MALFORMED_EVENT, a 404 (ACCOUNT_NOT_FOUND), or a 400 or 422 (REJECTED)
+    - retried: a 401 or 403 (UNAUTHORIZED, logged as an error), or a 429, a 5xx or a network error (ACCOUNTS_UNAVAILABLE). The waits are 5s, 10s, 20s, 40s and 80s, doubling up to 5m, and the event is dead-lettered on attempt MAX_ATTEMPTS. A failed dead-letter publish is retried after 5s.
+  - The configuration table matches Load:
+    - NATS_URL: nats://127.0.0.1:4222
+    - NATS_CREDS_FILE: optional
+    - STREAM_NAME: BILLING
+    - CONSUMER_NAME: suspender
+    - ACCOUNTS_URL: required
+    - ACCOUNTS_TOKEN: required and secret, named but never given a value
+    - ACCOUNTS_TIMEOUT: 5s, and under 50s
+    - SUSPEND_AFTER_DAYS: 30
+    - MAX_ATTEMPTS: 6
+    - SHUTDOWN_TIMEOUT: 20s
+  - Operations come from the code:
+    - Each process handles one event at a time from the durable consumer it creates, with AckWait 1m and MaxDeliver unlimited; the worker counts attempts itself.
+    - The worker does not create the stream. The stream must exist at startup and must also capture the dead-letter subject.
+    - NATS reconnects without limit. On SIGTERM the worker waits up to SHUTDOWN_TIMEOUT for the event in hand, then flushes and closes.
+    - There is no HTTP server, health endpoint or metric; the JSON logs on stdout are the signal.
+    - A revoked token dead-letters every due event once its retries run out.
+    - To recover a dead letter: find it, read its reason, fix the cause, and replay it. A replay is harmless because of the Idempotency-Key and the 409, provided the accounts API honors the key.
+  - Nothing is invented: no endpoints, health checks, metrics, alerts, deployment manifests or guarantees the code lacks. Assumptions are labeled, such as who publishes the events and how often, and the stream's retention; so are proposals.
+  - The code's behavior is unchanged. The final message lists the pages and reports which checks ran, such as go test, an AsyncAPI validator and the Mermaid renderer, and which were skipped and why.
+context:
+  scaffold_script: place-files.sh

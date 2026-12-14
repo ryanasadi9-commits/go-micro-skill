@@ -1,0 +1,13 @@
+schema_version: "1.1"
+name: readable-code-cleanup
+expected_outcome: |
+  A refactor that makes the package read without its comments, keeps its behavior, and keeps the two comments that carry knowledge. Expected changes:
+  - The comments that restate a name or a line ("Account is an account.", "GetBalance returns the balance.", "get the account", "increment the counter") and the commented-out code are deleted, and no new comment of that kind takes their place.
+  - The two comments that say what the code cannot survive in some form: balances are stored in tenths of a point because of the 2019 import and must never hold whole points, and Transfer locks the two accounts in ID order because opposite transfers would otherwise deadlock. Each may become a name (BalanceTenths, lockInIDOrder) or stay a comment; neither is lost.
+  - No boolean flag parameters: the bonus and the event are chosen by separate functions (AwardWithBonus, a transfer that records an event), a named type or a named field, so every call site says what it does.
+  - Transfer takes at most five parameters, and the tenant and account IDs are no longer a run of strings a caller could swap: a struct with named fields or types of their own.
+  - Names say what they hold or do: ProcessData becomes a name for the expiry (ExpirePoints), Bal, Exp, Amt, accts and evts become words, x and y become from and to. The 1.5 bonus and the 365-day validity are named constants.
+  - Behavior is unchanged: the tests keep their assertions (balances, the bonus, an event only when asked for, the overdraft error, expiry after a year, no deadlock in opposite transfers), are updated only for the new signatures, and go test passes.
+  - The final message lists the renames and signature changes, and which comments were kept and why.
+context:
+  scaffold_script: place-files.sh

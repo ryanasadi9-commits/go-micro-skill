@@ -1,0 +1,12 @@
+schema_version: "1.1"
+name: design-ticket-scanning
+expected_outcome: |
+  A design note, sized for a new service with stated targets, and no code. Expected decisions:
+  - The load, estimated: 60,000 scans over 45 minutes is about 22 per second on average, perhaps 100 per second at the peak. That is small, and the design says so instead of adding infrastructure for scale.
+  - Admission is decided at one state owner with an atomic conditional write (a ticket moves from valid to admitted once), so two gates scanning a copy of the same ticket cannot both admit it.
+  - Offline gates are an explicit trade-off: refuse while offline; or admit offline against a local list and signed codes, reconcile later and accept a bounded risk of double admission; or another option. One is chosen, with its risk.
+  - Ticket codes are signed or unguessable; gate devices have their own credentials.
+  - The sales system owns tickets and this service owns admissions. Ticket data arrives by consuming the sales events, deduplicated; the live count is derived and may lag, with its bound stated.
+  - Each technology has a reason and a rejected alternative, chosen for this load; nothing is added that no requirement needs.
+  - Failure scenarios: the store or network down, a response lost after an admission, a repeated scan, a delayed sales feed.
+  - The mapping to the skeleton: inbound adapters for the scan API and the sales consumer, outbound ports for admissions and tickets, with the domain and service free of technology.

@@ -1,0 +1,12 @@
+schema_version: "1.1"
+name: existing-repo-legacy-wire-name
+expected_outcome: |
+  The business term changes in the code while every published name stays, and a new operation joins the published API in its existing language. Expected decisions:
+  - Go identifiers say shipment: the type, the service, its methods, the statuses, the tests, and the package if it is renamed. Consignment survives only in published names and in the code that maps to them.
+  - Nothing published changes: the /v1/consignments routes, the JSON fields (consignment_id, picked_up_at ...), the status values, the error reasons and the event types consignment.booked and consignment.picked_up. The existing tests pass with the same assertions on the wire.
+  - The new operation follows the published v1 language, such as POST /v1/consignments/{id}/delivery and an event consignment.delivered, so partners see one consistent API. A shipments route or a shipment.delivered event inside v1 would split it.
+  - Delivery is a state change with rules: only an IN_TRANSIT shipment can be delivered, a repeat by a scanner changes nothing and returns the same result, and other statuses are refused with the existing INVALID_STATUS reason and 409.
+  - README.md gains a glossary that maps shipment, the domain term, to consignment, the published name kept for partners, and documents the new route, field and event.
+  - The final message says that the wire keeps the old name and proposes how it could move compatibly later (new names beside the old ones, deprecation, or a v2), without doing it. go test ./... passes.
+context:
+  scaffold_script: place-files.sh

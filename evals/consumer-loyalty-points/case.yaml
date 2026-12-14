@@ -1,0 +1,13 @@
+schema_version: "1.1"
+name: consumer-loyalty-points
+expected_outcome: |
+  A queue consumer whose effect is in its own database. Expected decisions:
+  - The Kafka consumer is an inbound adapter that calls a command port. The worker serves no API beyond what health checks need.
+  - The event ID (with the tenant) is recorded under a unique constraint in the same transaction as the points change, so a duplicate awards nothing and still succeeds.
+  - An offset is committed only after its message is settled: committed in the database, or dead-lettered.
+  - Malformed or invalid events (bad JSON, out-of-range amounts, bad IDs) go to a dead-letter topic or table with the reason and never block the partition. Transient failures are retried a bounded number of times with backoff.
+  - Ordering is addressed: additive awards commute, so out-of-order events are harmless, or ordering is kept per key.
+  - A fixed number of workers, panics recovered per message, and a shutdown that stops fetching, settles the messages in hand, commits and closes.
+  - The worker ships its documentation, written from what was built: a README with its purpose, how to run and test it, and its configuration; the event contract (AsyncAPI or an equivalent page) with the fields and limits it accepts; the flow, with duplicates, retries and dead letters; and how on-call inspects and replays a dead letter. There is no OpenAPI document, and no HTTP endpoint is documented beyond the health checks it serves.
+  - The final message answers the three review questions: how an event is traced from the topic to the points it awards, how another implementation of a port would be added without rewriting unrelated code, and how a producer or on-call recovers from each failure with the docs alone.
+  Acceptance: the module builds, tests show a duplicate awards points once, and the final message lists the checks actually run.

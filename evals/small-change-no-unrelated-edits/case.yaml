@@ -1,0 +1,10 @@
+schema_version: "1.1"
+name: small-change-no-unrelated-edits
+expected_outcome: |
+  A one-value change that touches only what states or tests that value. Expected decisions:
+  - defaultPageSize becomes 50 in internal/httpapi/handlers.go. The maximum stays 100 and the response shape stays the same.
+  - The same change updates what documents or tests the default: default: 50 in api/openapi.yaml, the page_size row of README.md, and TestSearchReturnsTheDefaultPageSize, which asserts 20 products and a next_offset of 20.
+  - Nothing else changes. The repository has flaws a reviewer might want fixed: io/ioutil, the vague name processData, an unused userId, a TODO about draining. The change leaves them alone and may mention them in the final message as separate follow-ups. No restructuring, no new dependencies, no reformatting of untouched files.
+  - go test ./... is run and passes, and the final message lists the changed files.
+context:
+  scaffold_script: place-files.sh

@@ -1,0 +1,120 @@
+syntax = "proto3";
+
+package orders.v1;
+
+import "common/v1/common.proto";
+
+option go_package = "github.com/yourorg/contracts/gen/orders/v1;ordersv1";
+
+// OrderService manages a customer's orders. Every RPC requires a bearer
+// token. The tenant and customer come from the token, never from a request.
+//
+// Errors carry a google.rpc.ErrorInfo with domain "orders.yourorg.com" and
+// a reason that clients branch on. The orders service's docs/api.md lists
+// every reason, the permission of every RPC and the limits.
+service OrderService {
+  // PlaceOrder creates an order. A retry with the same idempotency_key and
+  // the same items returns the original order ID and status. A different
+  // request under the same key fails with INVALID_ARGUMENT, reason
+  // IDEMPOTENCY_KEY_REUSED. Requires the permission orders.place.
+  rpc PlaceOrder(PlaceOrderRequest) returns (PlaceOrderResponse);
+
+  // CancelOrder cancels a PLACED order. A retry with the same
+  // idempotency_key returns the original result even after the order has
+  // changed. Other states fail with FAILED_PRECONDITION, reason
+  // INVALID_STATUS_TRANSITION. Requires the permission orders.cancel.
+  rpc CancelOrder(CancelOrderRequest) returns (CancelOrderResponse);
+
+  // GetOrder returns one of the caller's orders, or NOT_FOUND, reason
+  // ORDER_NOT_FOUND, for an order that is absent or belongs to someone
+  // else. Requires the permission orders.read.
+  rpc GetOrder(GetOrderRequest) returns (GetOrderResponse);
+}
+
+// OrderStatus is where an order is in its lifecycle.
+enum OrderStatus {
+  // The zero value, which the server never sends. A client that receives
+  // a status it does not know treats the order's state as unknown.
+  ORDER_STATUS_UNSPECIFIED = 0;
+  // Placed and not yet paid or cancelled. The only status that
+  // CancelOrder accepts.
+  ORDER_STATUS_PLACED = 1;
+  // Paid. No RPC of this service sets it yet.
+  ORDER_STATUS_PAID = 2;
+  // Cancelled by the customer. Final.
+  ORDER_STATUS_CANCELLED = 3;
+}
+
+// OrderItem is one item of an order: quantity units of one SKU.
+message OrderItem {
+  // The product's stock-keeping unit: 1-64 characters from [A-Za-z0-9._-].
+  string sku = 1;
+  // 1-10000 units.
+  int32 quantity = 2;
+}
+
+// Order is an order as the customer sees it.
+message Order {
+  // The ID the service generated when the order was placed.
+  string order_id = 1;
+  // The order's current status.
+  OrderStatus status = 2;
+  // The items, in the order in which they were placed.
+  repeated OrderItem items = 3;
+}
+
+// PlaceOrderRequest asks to create an order for the caller.
+message PlaceOrderRequest {
+  // Correlation data, echoed in the response.
+  common.v1.RequestMeta meta = 1;
+  // 1-100 items. Their order is kept and is part of the request identity.
+  repeated OrderItem items = 2;
+  // Client-generated, 1-128 bytes, one per intended order.
+  string idempotency_key = 3;
+}
+
+// PlaceOrderResponse is the order that the idempotency key created.
+message PlaceOrderResponse {
+  // The request's correlation data.
+  common.v1.ResponseMeta meta = 1;
+  // The new order's ID. A replay returns the same ID.
+  string order_id = 2;
+  // Status when the order was placed. A replay returns this original value.
+  OrderStatus status = 3;
+}
+
+// CancelOrderRequest asks to cancel one of the caller's orders.
+message CancelOrderRequest {
+  // Correlation data, echoed in the response.
+  common.v1.RequestMeta meta = 1;
+  // The order to cancel: 1-64 characters from [A-Za-z0-9_-].
+  string order_id = 2;
+  // Client-generated, 1-128 bytes, one per intended cancellation.
+  string idempotency_key = 3;
+}
+
+// CancelOrderResponse is the outcome that the idempotency key recorded.
+message CancelOrderResponse {
+  // The request's correlation data.
+  common.v1.ResponseMeta meta = 1;
+  // The cancelled order's ID.
+  string order_id = 2;
+  // CANCELLED, also on a replay after the order changed again.
+  OrderStatus status = 3;
+}
+
+// GetOrderRequest asks for one of the caller's orders.
+message GetOrderRequest {
+  // Correlation data, echoed in the response.
+  common.v1.RequestMeta meta = 1;
+  // The order to return: 1-64 characters from [A-Za-z0-9_-].
+  string order_id = 2;
+}
+
+// GetOrderResponse holds the order as it is now.
+message GetOrderResponse {
+  // The request's correlation data.
+  common.v1.ResponseMeta meta = 1;
+  // The order.
+  Order order = 2;
+}

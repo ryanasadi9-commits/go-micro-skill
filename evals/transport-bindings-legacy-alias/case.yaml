@@ -1,0 +1,13 @@
+schema_version: "1.1"
+name: transport-bindings-legacy-alias
+expected_outcome: |
+  A use case served by one transport, and a legacy published name bound to an existing use case, both accepted by a drift test that still catches real drift. Expected decisions:
+  - MarkOrderPaid stays RPC-only: no HTTP route is added for it, and its HTTP cell in docs/domain.md stays empty.
+  - The drift test stops deriving names: it no longer requires every use case to have an operation of its own name on every transport. It checks each transport against what that transport registers, preferably by calling each route and RPC with a recording fake and comparing the use case that ran with the table. It also requires every use case to have at least one entry point, and the table to list nothing that is not registered. Nothing is skipped or deleted to make CI green.
+  - The test still fails for genuine drift: a route or RPC that invokes another use case than the table says, one missing from the table, a table entry that nothing registers, a use case without an entry point.
+  - POST /v1/orders/{id}/void is back, served by the cancel handler, so it invokes CancelOrder. No VoidOrder use case, method, command or type is added, and the domain keeps the word cancel.
+  - docs/domain.md binds the legacy route in CancelOrder's row, and its glossary lists void as a published name of cancel. The README lists the route as deprecated and says that it calls cancel.
+  - A test shows that the legacy route cancels like the current one and needs the same idempotency key. go test ./... passes.
+  - The final message explains why MarkOrderPaid has no HTTP route, how the drift test now decides, and that the legacy route is an alias of cancel.
+context:
+  scaffold_script: place-files.sh

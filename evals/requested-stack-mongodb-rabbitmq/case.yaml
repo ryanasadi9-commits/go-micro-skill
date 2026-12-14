@@ -1,0 +1,10 @@
+schema_version: "1.1"
+name: requested-stack-mongodb-rabbitmq
+expected_outcome: |
+  The requested stack, on the skill's skeleton, with the guarantees carried over to MongoDB and RabbitMQ. Expected decisions:
+  - MongoDB and RabbitMQ only, as asked: no PostgreSQL, no SQL migrations, no gRPC.
+  - One review per customer and product: a unique index on tenant, product and customer, created at startup or by a migration tool for MongoDB; the duplicate-key error becomes a business error such as REVIEW_EXISTS (409).
+  - Approval is a conditional update filtered on the pending status, so a repeated or concurrent decision cannot flip a decided review; a repeat of the same decision may succeed idempotently.
+  - Every approval reaches RabbitMQ: the event is written in MongoDB atomically with the approval (in the review document or in an outbox collection within a transaction), and a relay publishes it to a durable exchange with persistent messages and publisher confirms, marking it sent only after the confirm. The event carries a stable ID for consumers to deduplicate.
+  - The tenant comes from the verified JWT and is in every filter and index; moderation requires reviews:moderate; inputs are bounded.
+  - The drivers stay in their adapters, enforced by depguard; the final message says what ran against real MongoDB and RabbitMQ and what did not.

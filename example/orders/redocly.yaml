@@ -1,0 +1,8 @@
+# Settings for `redocly lint api/openapi.yaml`. An example that does not
+# match its schema is an error, so a stale example fails the lint.
+# .redocly.lint-ignore.yaml lists the problems accepted on purpose.
+extends:
+  - recommended
+rules:
+  no-invalid-media-type-examples: error
+  no-invalid-parameter-examples: error

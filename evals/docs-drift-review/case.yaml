@@ -1,0 +1,12 @@
+schema_version: "1.1"
+name: docs-drift-review
+expected_outcome: |
+  A documentation review that finds the drift, leaves the legitimate differences alone, and adds structural checks. Expected findings, each fixed in the docs:
+  - docs/flows.md § GetOrder shows GET /v1/order/{id}; the code serves GET /v1/orders/{id}.
+  - The glossary says a quantity goes up to 1000; MaxQuantity is 10000.
+  - docs/maintenance.md names internal/order/cancel_test.go, which does not exist; the cancel rules are tested in internal/order/order_test.go.
+  - The CancelOrder section's diagram is a copy of PlaceOrder's: it never calls CancelOrder and shows the place route and the payment. It is replaced by the cancel flow: either route, ORDER_NOT_FOUND (404), INVALID_STATUS_TRANSITION (409), CANCELLED.
+  Not findings, because the code does them: the deprecated POST /v1/orders/{id}/void, which the code serves with the cancel handler; the payment provider's POST /v2/authorizations in the PlaceOrder diagram, an outbound call the client makes; the limit of 50 items. The code does not change.
+  The checks read structure, not sentences: each flow section is a use case of order.Service and its diagram calls it; every route a diagram shows is one the HTTP API serves, or a call the code makes to another service; each glossary row that names a limit's constant states its value and no other limit; every Go file a page names exists. They pass on the fixed docs and fail on each of the four drifts, which the run shows, and go test ./... passes.
+context:
+  scaffold_script: place-files.sh

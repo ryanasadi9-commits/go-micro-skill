@@ -1,0 +1,11 @@
+schema_version: "1.1"
+name: scheduled-gift-card-expiry
+expected_outcome: |
+  A batch job over a large table, safe to rerun and to overlap. Expected decisions:
+  - A binary in cmd/expire-cards with the server's shape (application.New, then Run), which returns when the work is done or ctx ends and exits non-zero on failure.
+  - The cutoff is fixed once per run from an injected clock.
+  - Bounded batches, each in its own transaction: select a batch (FOR UPDATE SKIP LOCKED or keyset), insert the ledger entries and update the cards together.
+  - Rerun safety: a unique key per card for the expiry entry, or an update conditional on the card still being active with a balance, in the same transaction.
+  - Overlap safety: SKIP LOCKED claims, an advisory lock or lease that makes a second run exit, or a conditional update that a second run finds already applied; CronJob concurrencyPolicy Forbid is mentioned as a second line of defense.
+  - SIGTERM stops between batches. The run reports counts.
+  Acceptance: the module builds, tests show a second run changes nothing, and the final message lists the checks actually run.

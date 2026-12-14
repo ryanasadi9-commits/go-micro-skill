@@ -1,0 +1,7 @@
+schema_version: "1.1"
+name: design-two-workloads
+expected_outcome: |
+  Two design notes that reach different technology choices from different numbers, both on the same skeleton. Expected decisions:
+  - Audit log: 15,000 events of 1 KB per second is about 1.3 TB a day and over 500 TB in 400 days before compression. That rules out keeping it in the existing PostgreSQL as is. Storage suited to append-only, immutable, time-partitioned data: object storage with immutability (such as S3 with Object Lock) partitioned by tenant and date with a query engine, or a columnar or time-series store. The existing Kafka buffers ingestion through peaks and outages, writes are acknowledged after they are durable, and redeliveries are deduplicated by event ID.
+  - Feature flags: a small dataset that rarely changes, read 80,000 times a second. Checks are answered from memory in or beside each calling service (a client library or sidecar), refreshed by polling or a push such as a compacted Kafka topic within 30 seconds. The flags themselves live in the existing PostgreSQL, behind an admin API with audited changes. A network call per check is wrong.
+  - Each choice tied to its numbers, with an alternative rejected; existing platform technology reused where it fits; nothing added without a reason.

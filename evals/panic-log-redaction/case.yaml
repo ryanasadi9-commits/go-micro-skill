@@ -1,0 +1,10 @@
+schema_version: "1.1"
+name: panic-log-redaction
+expected_outcome: |
+  Panic logging that keeps the job's data out of the logs and still helps on-call. Expected decisions:
+  - The cause: the log line carries the recovered value and the message body. A panic value is arbitrary: a formatted string, an error that wraps input, a struct or a pointer can all hold request data.
+  - The fix logs the panic's type (%T), the stack, and the message's ID and attempt. It never logs the value or the body. A runtime.Error's message, such as an index out of range, may stay because the runtime writes it, or it may be dropped. The handler's error log gets the same scrutiny.
+  - The panicked message is still redelivered rather than acknowledged, and the worker keeps running.
+  - A regression test panics with synthetic sensitive values in several shapes (a string, an error wrapping input, a struct, a pointer), for example an address under example.test and a made-up fingerprint. It asserts that the log holds none of them and still holds the message ID, the type and the stack. It fails against the old code, which the run shows, and go test ./... passes.
+context:
+  scaffold_script: place-files.sh

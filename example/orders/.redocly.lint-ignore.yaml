@@ -1,0 +1,6 @@
+# Problems that `redocly lint` reports and this service accepts on purpose.
+# The health probes have no client errors to report.
+api/openapi.yaml:
+  operation-4xx-response:
+    - '#/paths/~1livez/get/responses'
+    - '#/paths/~1readyz/get/responses'

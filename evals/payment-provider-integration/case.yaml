@@ -1,0 +1,11 @@
+schema_version: "1.1"
+name: payment-provider-integration
+expected_outcome: |
+  An integration with an irreversible external effect. Expected decisions:
+  - The payment intent, with a stable idempotency key derived from the order or payment, is committed before PayCo is called, and PayCo's charge ID is stored afterwards.
+  - Every retry of a charge sends the same Idempotency-Key. A timeout or lost response leaves the payment pending or unknown, to be reconciled by retrying with the same key or querying PayCo; never a new key.
+  - The gRPC Charge call is itself idempotent per order or client key.
+  - The webhook signature is verified over the raw body with HMAC-SHA256 and hmac.Equal before decoding, with a timestamp tolerance against replays. Events are deduplicated by PayCo's event ID and acknowledged only after the change is durable.
+  - Status only moves forward (a conditional UPDATE), so a late or repeated webhook cannot undo a final state.
+  - Money is integer minor units with a currency. The API key and webhook secret are secrets that never reach logs. The PayCo client has timeouts and classifies responses.
+  Acceptance: the module builds, tests cover signature verification, replayed webhooks and an ambiguous charge, and the final message lists the checks actually run.

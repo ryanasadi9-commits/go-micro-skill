@@ -1,0 +1,435 @@
+# Testing, lint and CI
+
+What to test at each layer, the patterns the examples use, the cases to cover for each capability a service has, the CI steps and the lint configuration. The requirements hold with any technology; the patterns show them with the examples' technologies, and a service built on others tests the same things with that technology's tools. `// ...` marks omitted lines.
+
+Contents: [what to test where](#what-to-test-where) · [patterns](#patterns): [policy coverage](#every-registered-method-has-a-policy), [the real server in memory](#the-real-server-in-memory), [PostgreSQL on a fresh schema](#postgresql-on-a-fresh-schema), [races](#races-are-tests-too), [one contract suite per port](#one-contract-suite-per-port), [docs that fail when they drift](#docs-that-fail-when-they-drift), [time without sleeping](#time-without-sleeping) · [cases to cover](#cases-to-cover) · [CI](#ci) · [lint configuration](#lint-configuration)
+
+## What to test where
+
+| Layer | Test with | Example |
+|---|---|---|
+| `domain` | table tests | `orders/internal/domain/order_test.go` |
+| `service` | small fakes of the outbound ports | `orders/internal/service/order_test.go`, `notifications/internal/service/notification_test.go` |
+| a request-and-response transport | the real server in process: gRPC over `bufconn`; HTTP through its handler, with a real listener for draining | `orders/internal/adapter/inbound/grpcapi/server_test.go`, `orders/internal/adapter/inbound/httpapi/server_test.go` |
+| a consumer | a real or embedded broker | `notifications/internal/adapter/inbound/consumer/consumer_test.go` |
+| `auth` | tokens signed with keys generated in the test | `orders/internal/adapter/inbound/auth/jwt_test.go` |
+| `application` | startup against stand-ins for the outside, such as an `httptest` key server or an embedded broker | `orders/internal/application/app_test.go`, `notifications/internal/application/app_test.go` |
+| a store adapter | the real engine, with any schema applied | `orders/internal/adapter/outbound/postgres/postgres_test.go`, `notifications/internal/adapter/outbound/natskv/delivery_test.go` |
+| a remote client | an `httptest` server that plays the provider, failures included | `notifications/internal/adapter/outbound/mailclient/client_test.go` |
+| `configs` | environment set with `t.Setenv` | `orders/configs/config_test.go` |
+| every implementation of an outbound port | the port's contract suite, run by each adapter's test and by the fake | `orders/internal/port/outbound/repository/repositorytest/contract.go`, `notifications/internal/port/outbound/client/clienttest/contract.go` |
+| the docs and the published contracts | drift tests next to the code each fact comes from, with `common/doccheck` | `orders/internal/adapter/inbound/httpapi/openapi_test.go`, `notifications/internal/application/docs_test.go` |
+
+The paths are under `example/`. For a technology without an embedded server, use a container (testcontainers-go, or a service in the CI job), an emulator or the provider's sandbox, and skip the test with a message when it is not configured, as `orders` does with `DB_TEST_URL`.
+
+Fakes are small structs written in the test file. Don't generate mocks for ports this small: a fake that records its calls is clearer. A fake of a port with real guarantees, such as a repository, passes the port's contract suite too, so a test that uses it relies only on what the real adapter does.
+
+## Patterns
+
+### Every registered method has a policy
+
+`example/orders/internal/adapter/inbound/grpcapi/server_test.go`
+
+```go
+func TestEveryRegisteredMethodHasAPolicy(t *testing.T) {
+	s := NewServer(testConfig, configs.Shutdown{}, fakeVerifier{}, &fakeOrders{})
+	registered := map[string]bool{}
+	for service, info := range s.srv.GetServiceInfo() {
+		for _, m := range info.Methods {
+			method := "/" + service + "/" + m.Name
+			registered[method] = true
+			if _, ok := policies[method]; !ok {
+				t.Errorf("%s has no access policy", method)
+			}
+		}
+	}
+	for method := range policies {
+		if !registered[method] {
+			t.Errorf("policy for unregistered method %s", method)
+		}
+	}
+}
+```
+
+The test fails when the contract gains an RPC, when a dependency upgrade adds a method to a registered service, and when a policy outlives its method. A second test registers reflection without a policy and checks that calling it fails with Internal.
+
+### The real server, in memory
+
+`example/orders/internal/adapter/inbound/grpcapi/server_test.go`
+
+```go
+func startWith(t *testing.T, cfg configs.GRPC, shutdown configs.Shutdown, setup ...func(*Server)) *harness {
+	t.Helper()
+	h := &harness{orders: &fakeOrders{started: make(chan struct{})}}
+	s := NewServer(cfg, shutdown, fakeVerifier{}, h.orders)
+	for _, f := range setup {
+		f(s)
+	}
+	lis := bufconn.Listen(1 << 20)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- s.Serve(ctx, lis) }()
+	h.cancel, h.wait = cancel, sync.OnceValue(func() error { return <-done })
+	// ...
+	t.Cleanup(func() {
+		h.cancel()
+		_ = conn.Close()
+		_ = h.wait()
+	})
+	return h
+}
+```
+
+- Testing through the real server exercises the interceptor chain, which is where authentication, deadlines, recovery and error mapping live. Calling handler methods directly would skip all of it.
+- Tests that capture logs swap `slog.Default()` and restore it in `t.Cleanup`, so they must not call `t.Parallel()`.
+
+### PostgreSQL on a fresh schema
+
+`example/orders/internal/adapter/outbound/postgres/postgres_test.go`
+
+```go
+// testDB skips the test unless DB_TEST_URL names a database the tests may write
+// to. Each test gets a new schema with the migrations applied, dropped when the
+// test ends.
+func testDB(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	raw := os.Getenv("DB_TEST_URL")
+	if raw == "" {
+		t.Skip("set DB_TEST_URL to run the PostgreSQL tests")
+	}
+	up, err := os.ReadFile("../../../../migrations/postgres/000001_create_orders.up.sql")
+	// ...
+	schema := "test_" + strings.ToLower(rand.Text())
+	// Without arguments, Exec uses the simple protocol, which runs a whole
+	// script in one call.
+	if _, err := admin.Exec(t.Context(), "CREATE SCHEMA "+schema+"; SET search_path TO "+schema+";\n"+string(up)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = admin.Exec(context.Background(), "DROP SCHEMA "+schema+" CASCADE") })
+	// ...
+	q.Set("search_path", schema) // pgx sends unknown URL parameters as runtime parameters
+	// ...
+	pool, err := NewPool(t.Context(), configs.DB{
+		URL:              config.Secret(u.String()),
+		ConnectTimeout:   5 * time.Second,
+		StatementTimeout: 5 * time.Second,
+		LockTimeout:      500 * time.Millisecond,
+		IdleInTxTimeout:  10 * time.Second,
+	})
+```
+
+- Each test gets its own schema built from the real migration files, so tests are independent and the migrations are tested on every run.
+- The tests go through `NewPool`, so they also check that the session limits are in force.
+- Run them against the PostgreSQL major version you deploy. In CI, start it as a service container and set `DB_TEST_URL`.
+
+### Races are tests too
+
+`example/orders/internal/port/outbound/repository/repositorytest/contract.go`
+
+```go
+	results := make([]repository.OrderOutcome, n)
+	failures := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() { results[i], failures[i] = repo.PlaceOrder(t.Context(), "t1", key, created(orders[i])) })
+	}
+	wg.Wait()
+```
+
+Then assert on what was committed (one stored order) as well as on what was returned (one order ID for every caller). The race is part of the port's contract suite, so every implementation of the port runs it.
+
+### One contract suite per port
+
+`example/orders/internal/port/outbound/repository/repositorytest/contract.go`
+
+```go
+// OrderRepository runs the port's contract suite. Each subtest asks newRepo for
+// an empty repository of its own.
+func OrderRepository(t *testing.T, newRepo func(t *testing.T) repository.OrderRepository) {
+	t.Run("concurrent attempts with one key create one order", func(t *testing.T) {
+```
+
+`example/orders/internal/adapter/outbound/postgres/postgres_test.go`
+
+```go
+func TestOrderRepositoryContract(t *testing.T) {
+	repositorytest.OrderRepository(t, func(t *testing.T) repository.OrderRepository {
+		return NewOrderRepository(testDB(t))
+	})
+}
+```
+
+- The suite states the guarantees that the port documents as tests: atomic claims, replays, reuse detection and owner scope for `OrderRepository`; one message per notification, refusals and outages for `MailClient`. An implementation is correct when it passes them. Tests of the adapter's own mechanism, such as PostgreSQL's lock timeout, stay in the adapter's test file.
+- It lives next to the port, in a package of its own (`repositorytest`, `clienttest`), so each adapter's test can call it. The package may also hold an in-memory implementation that passes it, for the service and docs tests (`repositorytest.Memory`). The depguard rule `test-helpers` keeps both out of production code.
+- A remote client's suite takes a `Provider`, the provider's side of the test, so each adapter brings a stub of its own provider's API: `notifications/internal/adapter/outbound/mailclient/client_test.go`.
+- A new implementation needs its adapter, wiring, configuration and one test that calls the suite. A guarantee that changes changes the port, the suite and every implementation in one change ([maintainability](maintainability.md#ports-and-contract-suites)).
+
+### Docs that fail when they drift
+
+A drift test reads a fact from the docs or a contract and compares it with the code it describes: the routes and permissions in `api/openapi.yaml` with the route table, the RPC guide with the generated service descriptor, the reasons table with every `errs.New`, the configuration table with `configs`, a documented example by sending it to the real handler. It sits next to the code the fact comes from, and its failure names the page to update. [documentation](documentation.md#keep-the-docs-true) lists the checks and the validators for schemas, diagrams and links.
+
+### Time without sleeping
+
+`example/orders/internal/adapter/outbound/postgres/postgres_test.go`
+
+```go
+func TestBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now() // the bubble's fake clock: no real waiting
+		if err := backoff(t.Context(), 3); err != nil {
+			t.Fatal(err)
+		}
+		if waited := time.Since(start); waited >= 150*time.Millisecond {
+			t.Fatalf("waited %v, want under 150ms", waited)
+		}
+		ctx, stop := context.WithCancel(t.Context())
+		stop()
+		if err := backoff(ctx, 3); !errors.Is(err, context.Canceled) {
+			t.Fatalf("got %v", err)
+		}
+	})
+}
+```
+
+Inside a `testing/synctest` bubble, time advances only when every goroutine in it is durably blocked, so timers fire at once and deterministically. A goroutine waiting on real network I/O is never durably blocked, so tests over real connections, such as the HTTP drain test, use short real timeouts instead.
+
+## Cases to cover
+
+Each bullet applies where the service has that capability.
+
+- **Inputs**: each limit at its maximum and one past it, empty values, disallowed characters (a NUL byte, invalid UTF-8, a space), count limits. Cover every identifier the caller sends, including IDs in paths and token claims, not only the body.
+- **Protected entry points**: no credentials, forged or expired credentials, the wrong tenant or owner, a missing permission, a verifier outage. Authorization must also run on replays.
+- **Token verification**: expiry, issuer, audience, signatures by other keys, `alg: none`, and HMAC keyed with the public key (algorithm confusion).
+- **Error mapping**: every kind's code or status, reason and message. Internal errors hide their text from callers and keep it in the logs.
+- **Deadlines**: an earlier caller deadline wins, and a later one is capped at the server's budget.
+- **Logs**: server errors carry their text and the request ID. Panic values, secrets and IDs in paths never appear.
+- **Storage**: concurrent identical requests, a key reused for a different request, a rollback followed by a retry, a replay after the state changed, a replay after a release tightened a rule, competing updates, the store's timeouts (lock and statement timeouts in PostgreSQL), cross-tenant references.
+- **Lifecycle**: startup fails and unwinds when a dependency is missing, health and readiness follow serving and draining, and a drain that runs out of time cancels the rest and fails the exit.
+- **Workers**: a crash between commit and acknowledgment, duplicate and reordered events, lease expiry, shutdown during processing.
+- **Remote calls**: a timeout after the provider accepted the request. Streams: slow readers, disconnects, cancellation, drains and resuming ([streaming](streaming.md) lists the tests).
+
+## CI
+
+A CI run must build what the developer built. What fixes each version:
+
+| What | Fixed by | Note |
+|---|---|---|
+| Dependency versions | the `require` lines in `go.mod` | Minimal version selection builds with exactly the listed versions, and nothing floats to a newer release. Since Go 1.17, a tidy `go.mod` lists every module in the build. |
+| Dependency content | `go.sum` | Checksums, not versions. The go command refuses a download that does not match, and checks new ones against the checksum database. Commit it. |
+| Language version | the `go` line | A minimum. Go 1.21 and newer refuse a module that needs a newer Go, or download one under the default `GOTOOLCHAIN=auto`. Any newer toolchain builds it. |
+| Toolchain | `GOTOOLCHAIN` in CI | The `toolchain` line is a minimum too: a newer installed Go still wins. Pin the exact version in CI, such as `GOTOOLCHAIN=go1.27.5`, or install it and set `GOTOOLCHAIN=local`. |
+| Generators | `tool` directives with their `require` lines | `go tool protoc-gen-go` runs the version that `go.mod` selects. |
+| golangci-lint, buf, govulncheck | an exact version in the CI file | A pinned release binary, or `go run golang.org/x/vuln/cmd/govulncheck@v1.11.0`. Never `@latest`. |
+
+Builds use `-mod=readonly` by default, so CI fails rather than edit `go.mod`. Review every `go.mod` and `go.sum` change. If CI restores a cached module directory, also run `go mod verify`. Then run:
+
+```bash
+go mod tidy -diff
+```
+
+```bash
+go build ./...
+```
+
+```bash
+go vet ./...
+```
+
+```bash
+golangci-lint run
+```
+
+```bash
+go test -race ./...
+```
+
+```bash
+govulncheck ./...
+```
+
+- `golangci-lint run` also checks formatting (gofmt, goimports) and the import rules (depguard).
+- Run the tests that need real infrastructure in the same job, with it provided (for `orders`, PostgreSQL and `DB_TEST_URL`), so they are not silently skipped.
+- For protobuf contracts, run `buf lint`, run `buf breaking` against the last release, regenerate, and fail on `git diff --exit-code gen/`. Other contract formats get their own lint and breaking-change checks.
+- Validate the documentation with the tools [documentation](documentation.md#validate-what-tools-can-check) lists: the OpenAPI or AsyncAPI document, every Mermaid diagram and every relative link. The drift tests already run with `go test`.
+- For services with data, test a fresh setup, an upgrade from the previous release's schema, and both releases running against the same schema.
+- Report checks that failed or were skipped as they are.
+
+## Lint configuration
+
+`example/orders/.golangci.yml`
+
+```yaml
+version: "2"
+
+linters:
+  default: standard # errcheck, govet, ineffassign, staticcheck, unused
+  enable:
+    - bodyclose
+    - depguard
+    - errname
+    - errorlint
+    - exhaustive
+    - forbidigo
+    - gosec
+    - nilnil
+    - noctx
+    - nolintlint
+    - protogetter
+    - recvcheck
+    - revive
+    - sloglint
+  settings:
+    depguard:
+      rules:
+        # The layer rules. Strict lists name everything a layer may import.
+        domain:
+          list-mode: strict
+          files: ["**/internal/domain/**", "!$test"]
+          allow:
+            - $gostd
+            - github.com/yourorg/common/errs
+        inbound-ports:
+          list-mode: strict
+          files: ["**/internal/port/inbound/**", "!$test"]
+          allow:
+            - $gostd
+        outbound-ports:
+          list-mode: strict
+          files: ["**/internal/port/outbound/**", "!$test"]
+          allow:
+            - $gostd
+            - github.com/yourorg/orders/internal/domain
+            - github.com/yourorg/orders/internal/port/outbound # the contract suites import their port
+        service:
+          list-mode: strict
+          files: ["**/internal/service/**", "!$test"]
+          allow:
+            - $gostd
+            - github.com/yourorg/common/errs
+            - github.com/yourorg/orders/internal/domain
+            - github.com/yourorg/orders/internal/port
+        cmd:
+          list-mode: strict
+          files: ["**/cmd/**"]
+          allow:
+            - $gostd
+            - github.com/yourorg/orders/internal/application
+        inbound-adapters:
+          list-mode: lax
+          files: ["**/internal/adapter/inbound/**"]
+          deny:
+            - pkg: github.com/yourorg/orders/internal/domain
+              desc: inbound adapters speak the command types of internal/port/inbound
+            - pkg: github.com/yourorg/orders/internal/service
+              desc: inbound adapters depend on the inbound port, not on the service
+            - pkg: github.com/yourorg/orders/internal/port/outbound
+              desc: only services use outbound ports
+            - pkg: github.com/yourorg/orders/internal/adapter/outbound
+              desc: adapters never import each other
+            # One entry per driver of a store or remote service this service
+            # uses, unless an inbound adapter needs it too. Here, PostgreSQL.
+            - pkg: github.com/jackc/pgx
+              desc: storage code lives in the outbound postgres adapter
+        outbound-adapters:
+          list-mode: lax
+          files: ["**/internal/adapter/outbound/**"]
+          deny:
+            - pkg: github.com/yourorg/orders/internal/service
+              desc: outbound adapters implement ports and never call services
+            - pkg: github.com/yourorg/orders/internal/port/inbound
+              desc: outbound adapters implement outbound ports only
+            - pkg: github.com/yourorg/orders/internal/adapter/inbound
+              desc: adapters never import each other
+        test-helpers:
+          list-mode: lax
+          files: ["**/*.go", "!$test", "!**/repositorytest/**"]
+          deny:
+            - pkg: github.com/yourorg/common/doccheck
+              desc: documentation checks belong in tests
+            - pkg: github.com/yourorg/orders/internal/port/outbound/repository/repositorytest
+              desc: the contract suite and the in-memory repository are for tests
+    exhaustive:
+      default-signifies-exhaustive: true
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^(fmt\.Print.*|print|println)$
+          msg: log with log/slog
+        - pattern: ^log\.(Print|Fatal|Panic).*$
+          msg: log with log/slog, and return errors instead of exiting
+        - pattern: ^os\.Exit$
+          msg: only main exits; return the error instead
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    revive:
+      rules:
+        # Names do not stutter (orders.OrderService). Comments are not
+        # required: names and types carry the meaning (SKILL.md rule 10).
+        - name: exported
+          arguments:
+            - disableChecksOnConstants
+            - disableChecksOnFunctions
+            - disableChecksOnMethods
+            - disableChecksOnTypes
+            - disableChecksOnVariables
+        # Go naming: OrderID not OrderId, ErrX for errors, short receivers.
+        - name: var-naming
+        - name: receiver-naming
+        - name: error-naming
+        - name: error-strings
+        - name: context-as-argument
+        - name: context-keys-type
+        - name: unexported-return
+        # Readable calls: no boolean flag parameters, at most five
+        # parameters, no names that differ only in case or hide a builtin.
+        - name: flag-parameter
+        - name: argument-limit
+          arguments: [5]
+        - name: confusing-naming
+        - name: redefines-builtin-id
+        # A clear success path: return early instead of nesting.
+        - name: indent-error-flow
+        - name: early-return
+        - name: superfluous-else
+    staticcheck:
+      # ST1000 asks every package for a comment; a package whose name
+      # says what it holds needs none.
+      checks: ["all", "-ST1000"]
+  exclusions:
+    generated: lax
+    rules:
+      - path: ^cmd/
+        linters: [forbidigo]
+        text: os\.Exit
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/yourorg
+```
+
+| Linter | Rule it enforces |
+|---|---|
+| depguard | Every row of the layer table in SKILL.md §4, except `application` never importing `cmd`, which the compiler enforces. Each rule was checked by planting violations. The `test-helpers` rule keeps contract suites and `doccheck` out of production code. |
+| revive | Go naming (initialisms, `ErrX`, receivers, no stutter), readable calls (no boolean flag parameters, at most five parameters, no names that differ only in case or hide a builtin), `ctx` first, early returns. `exported` is kept for its stutter check only: comments are not required ([readable-code](readable-code.md#comments)). Generated code is exempt (`generated: lax`). |
+| staticcheck | Everything except ST1000, which asks every package for a comment. ST1020 to ST1022 still check that a comment on an exported name starts with the name. |
+| errorlint | `errors.Is` and `errors.As` instead of `==` and type assertions on errors |
+| nilnil | No `return nil, nil`: absence is an error |
+| recvcheck | One receiver kind per type |
+| noctx, bodyclose | Network calls take a ctx; response bodies are closed |
+| gosec | Common security mistakes. Suppress a finding only on its line, with a reason. |
+| forbidigo | Logging only through slog; only `main` exits |
+| protogetter | Proto fields are read through nil-safe getters. Only for services that use protobuf: `thumbnails` and `notifications` leave it out. |
+| errname | `Err` prefix for sentinel errors, `Error` suffix for error types |
+| exhaustive | Every enum `switch` handles every value or has a `default` |
+| nolintlint | Every suppression names its linter and gives a reason |
+| sloglint | Consistent slog arguments |
+
+The rules for `domain`, the ports and `service` are strict allow lists, so a driver or vendor library cannot reach them without failing the lint. The inbound-adapters rule is a deny list, which names `pgx` because `orders` stores in PostgreSQL. Name the drivers of the stores and remote services you choose, unless an inbound adapter of that technology uses them ([adapters](adapters.md#adding-an-adapter)).
+
+Replace `github.com/yourorg/orders` with your module path. golangci-lint must be built with a Go version at least as new as your `go.mod`. Install a pinned release binary in CI rather than running it through `go tool`, so its dependencies stay out of yours.

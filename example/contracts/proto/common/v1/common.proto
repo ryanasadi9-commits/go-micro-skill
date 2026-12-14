@@ -1,0 +1,19 @@
+syntax = "proto3";
+
+package common.v1;
+
+option go_package = "github.com/yourorg/contracts/gen/common/v1;commonv1";
+
+// RequestMeta carries correlation data. It never carries identity: servers
+// take the caller from verified transport credentials.
+message RequestMeta {
+  // Client-chosen correlation ID: 1-64 characters from [A-Za-z0-9._-].
+  // Servers ignore any other value.
+  string request_id = 1;
+}
+
+// ResponseMeta echoes correlation data.
+message ResponseMeta {
+  // The request's request_id if it was well formed, otherwise empty.
+  string request_id = 1;
+}

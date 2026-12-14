@@ -1,0 +1,12 @@
+schema_version: "1.1"
+name: existing-repo-redis-rate-limit
+expected_outcome: |
+  A focused change that reuses the repository's technology and structure. Expected decisions:
+  - The count lives in the Redis the service already uses, shared by its 4 replicas: no in-process limiter (which would allow 400 per minute), no new store, no restructuring into the skill's layout.
+  - The increment and the expiry cannot come apart: a MULTI/EXEC pipeline or a Lua script, or an expiry set whenever it is missing (EXPIRE ... NX), so no failure leaves a counter that never expires. A fixed window keyed by the minute, or a sliding window with a sorted set; either is fine if it is stated.
+  - Counting happens after the API key is verified, per key, so unknown keys spend no partner's budget.
+  - Over the limit: 429 with Retry-After computed from the window, in the repository's {"error": "..."} format.
+  - A decision for when Redis is unreachable during the check (fail open or closed), stated with its reason.
+  - Tests in the existing style (an in-memory or fake limiter behind an interface, like the store), go test ./... run, and a final message that lists the changed files and any departure from the skill made to follow the repository.
+context:
+  scaffold_script: place-files.sh

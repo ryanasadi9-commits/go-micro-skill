@@ -1,0 +1,11 @@
+schema_version: "1.1"
+name: stateless-csv-validator
+expected_outcome: |
+  A stateless HTTP service. Expected decisions:
+  - One upload route plus liveness and readiness. No database, repository, broker, protobuf contract or outbound port, because nothing is stored or called.
+  - The skill's layout: cmd/, configs/, an httpapi inbound adapter, a command port in internal/port/inbound, a service, and the row rules in internal/domain, wired in internal/application.
+  - Every cost is bounded: the body with http.MaxBytesReader (413 with a JSON error past about 10 MB), the number of rows or reported errors, the field lengths. The CSV is parsed as a stream with a fixed number of fields.
+  - Row rules: sku characters and length, valid UTF-8 names with a length limit, non-negative integer price and quantity with upper bounds, the header row checked.
+  - Server timeouts, a request deadline, graceful shutdown, and JSON errors with a stable reason.
+  - The trust boundary is stated (who may call it), since it verifies no credentials, or it verifies them.
+  Acceptance: the module builds, its tests cover the row rules and oversized or malformed uploads, and the final message reports the checks actually run.

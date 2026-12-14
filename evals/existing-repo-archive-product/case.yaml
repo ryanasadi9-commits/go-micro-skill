@@ -1,0 +1,11 @@
+schema_version: "1.1"
+name: existing-repo-archive-product
+expected_outcome: |
+  A focused change to an existing repository whose conventions differ from the skill's. Expected decisions:
+  - Follow the repository: its flat layout, net/http ServeMux routes, the {"error": "message"} format through writeError and statusOf, the X-Tenant-ID convention, the store's now clock, and no new dependencies. Do not restructure it into ports and adapters.
+  - An archive route (such as POST /v1/products/{id}/archive) and a store method. Archiving is idempotent: a second archive succeeds and keeps the first archive time.
+  - The list excludes archived products by default (optionally an include_archived parameter); get by ID still returns them, showing the archived state.
+  - Tenant scoping as in the existing operations: another tenant's product reads as not found.
+  - Tests in the existing style, go test ./... run, and a final message that lists the changed files and names any departure from the skill's rules made to follow the repository.
+context:
+  scaffold_script: place-files.sh

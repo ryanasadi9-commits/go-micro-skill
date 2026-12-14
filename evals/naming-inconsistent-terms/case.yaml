@@ -1,0 +1,12 @@
+schema_version: "1.1"
+name: naming-inconsistent-terms
+expected_outcome: |
+  A rename inside the service that gives each concept one term, keeps the published API exactly as it is, and records the language in a glossary. Expected decisions:
+  - Two concepts, one term each: a plan is the product tier (code, price, interval), and a subscription is a user's purchase of a plan. "Membership" and "sub" are aliases: they disappear from Go identifiers, and "membership" stays only where it is published.
+  - Operations are named for their business effect: GetPlan, which returns a subscription, becomes GetSubscription or Subscription; CreateSub becomes Subscribe or CreateSubscription; DeleteMembership, which only sets the status, becomes CancelSubscription; ProcessData becomes a name that says it renews due subscriptions, such as RenewDue.
+  - Go names follow Go conventions: ID and UserID instead of Id and UserId, the unit in the money fields (AmountCents or PriceCents), no stutter (billing.Store and billing.Subscription instead of billing.BillingStore and billing.BillingSubscription). The new names make the code readable without comments: no comment restates a name, and any comment that remains says why or what must not change, such as that the wire names are published.
+  - The wire does not change: the /v1/memberships routes and methods, the JSON fields membership_id, user_id, plan, amount, status and renews_at, the status values and the error reasons. The HTTP adapter maps the domain names to them, and the existing API test passes unchanged in what it asserts.
+  - README.md gains a short glossary: each term, its meaning, its name in the code and its name on the wire, with membership listed as the published alias.
+  - go test ./... passes, no dependency is added, and the final message lists the renames and the published names kept.
+context:
+  scaffold_script: place-files.sh

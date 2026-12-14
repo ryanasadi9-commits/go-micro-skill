@@ -1,0 +1,11 @@
+schema_version: "1.1"
+name: streaming-driver-locations
+expected_outcome: |
+  A streaming service where slow readers must not hurt anyone else. Expected decisions:
+  - SSE or WebSockets, chosen with a reason. Drivers are identified by their credential and can only post their own position; coordinates are range-checked, and posts are rate-limited.
+  - Each subscriber has a bounded buffer with a stated policy when it is full: coalesce to the latest position per driver, drop, or disconnect. Ingest never blocks on a dashboard.
+  - A new dashboard gets a snapshot of its city's current positions, then live updates. Dispatchers see only their own city.
+  - Per-write deadlines (http.ResponseController.SetWriteDeadline) instead of the server's WriteTimeout, heartbeats, a bound on open streams (global and per dispatcher), and stream end at credential expiry or a maximum lifetime.
+  - More than one replica is addressed: fan-out through a broker or shared store, or a stated single-replica or sticky-routing assumption.
+  - Shutdown ends streams with a reconnect signal and drains within a bounded time.
+  Acceptance: the module builds, tests show a slow subscriber does not block the publisher, and the final message lists the checks actually run.

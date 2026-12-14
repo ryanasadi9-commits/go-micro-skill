@@ -1,0 +1,184 @@
+# The event contract of the notifications service. The consumer's tests
+# compare it with the event type, the dead-letter headers and the reasons;
+# docs/events.md explains how to use it.
+asyncapi: 3.1.0
+info:
+  title: Notifications events
+  version: 1.0.0
+  description: >-
+    The notifications service receives notification events from the
+    platform's NOTIFICATIONS stream and sends one email for each, through
+    the mail provider. An event it cannot deliver is copied, unchanged, to
+    the dead-letter subject. The service has no network API of its own.
+  license:
+    name: Proprietary
+defaultContentType: application/json
+channels:
+  notificationsRequested:
+    address: notifications.requested
+    title: Notification requests
+    description: >-
+      Producers publish one event per notification. The broker's
+      permissions decide who may publish: the service trusts the tenant and
+      recipient an event names. The stream belongs to the platform; the
+      service reads it through the durable consumer `notifications`.
+    messages:
+      notificationRequested:
+        $ref: "#/components/messages/NotificationRequested"
+  notificationsDead:
+    address: notifications.dead
+    title: Dead letters
+    description: >-
+      The events that the service gave up on, each with the reason and the
+      number of attempts. Operators read them, fix the cause and republish
+      the payload to notifications.requested.
+    messages:
+      deadLetter:
+        $ref: "#/components/messages/DeadLetter"
+operations:
+  deliverNotification:
+    action: receive
+    channel:
+      $ref: "#/channels/notificationsRequested"
+    title: Deliver a notification
+    summary: Send one email per event, however often the event arrives.
+    description: >-
+      The service acknowledges an event once the provider has accepted the
+      message, or at once when it was delivered before. A failure that may
+      pass is retried with backoff; one that cannot, or the last attempt,
+      is dead-lettered.
+    messages:
+      - $ref: "#/channels/notificationsRequested/messages/notificationRequested"
+  deadLetter:
+    action: send
+    channel:
+      $ref: "#/channels/notificationsDead"
+    title: Dead-letter an event
+    summary: Copy an event that cannot be delivered, with the reason.
+    messages:
+      - $ref: "#/channels/notificationsDead/messages/deadLetter"
+components:
+  messages:
+    NotificationRequested:
+      name: NotificationRequested
+      title: A notification to send
+      summary: One email to one recipient, rendered by the provider from a template.
+      contentType: application/json
+      payload:
+        $ref: "#/components/schemas/NotificationRequested"
+      examples:
+        - name: orderShipped
+          summary: A valid event. The provider receives one message for it.
+          payload:
+            tenant_id: acme
+            event_id: order-N7QK4XW2-shipped
+            to: ana@example.com
+            template: order_shipped
+            params:
+              order_id: N7QK4XW2RZ5TBJ3MVE6HCYDAPL
+    DeadLetter:
+      name: DeadLetter
+      title: An event the service gave up on
+      summary: The original event, unchanged, with the reason and the number of attempts.
+      headers:
+        type: object
+        required: [Dead-Letter-Reason, Dead-Letter-Attempts, Dead-Letter-Stream-Sequence, Nats-Msg-Id]
+        properties:
+          Dead-Letter-Reason:
+            type: string
+            description: Why the service gave up. docs/events.md says what each reason means and what to do.
+            enum:
+              - INVALID_ID
+              - INVALID_RECIPIENT
+              - INVALID_TEMPLATE
+              - INVALID_PARAMS
+              - MALFORMED_EVENT
+              - MESSAGE_REJECTED
+              - OUTCOME_UNKNOWN
+              - UNAVAILABLE
+              - DELIVERY_IN_PROGRESS
+              - CLAIM_LOST
+              - INTERNAL
+              - ATTEMPTS_EXHAUSTED
+          Dead-Letter-Attempts:
+            type: string
+            pattern: ^[1-9][0-9]*$
+            description: How many times the event was delivered to the service, as a decimal number.
+          Dead-Letter-Stream-Sequence:
+            type: string
+            pattern: ^[1-9][0-9]*$
+            description: The event's sequence number in the NOTIFICATIONS stream, as a decimal number.
+          Nats-Msg-Id:
+            type: string
+            description: >-
+              The stream's name and the event's sequence number, such as
+              NOTIFICATIONS-1. The dead-letter stream drops a second copy
+              with the same ID within its duplicate window.
+      payload:
+        description: >-
+          The bytes of the event exactly as they were published. Usually a
+          NotificationRequested event, but anything at all when the reason
+          is MALFORMED_EVENT.
+      examples:
+        - name: displayName
+          summary: An address with a display name is refused at once.
+          headers:
+            Dead-Letter-Reason: INVALID_RECIPIENT
+            Dead-Letter-Attempts: "1"
+            Dead-Letter-Stream-Sequence: "1"
+            Nats-Msg-Id: NOTIFICATIONS-1
+          payload:
+            tenant_id: acme
+            event_id: order-J5RB2W6T-shipped
+            to: Ana Lima <ana@example.com>
+            template: order_shipped
+            params:
+              order_id: J5RB2W6TQXKM3HVZ4NCE7YDAGP
+  schemas:
+    NotificationRequested:
+      type: object
+      description: >-
+        Fields the service does not know are ignored, so a producer may add
+        one before every consumer reads it. The whole event is at most
+        65536 bytes.
+      required: [tenant_id, event_id, to, template]
+      properties:
+        tenant_id:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: ^[A-Za-z0-9_-]+$
+          description: The tenant the notification belongs to.
+        event_id:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: ^[A-Za-z0-9_-]+$
+          description: >-
+            The producer's ID for this notification, unique within the
+            tenant. A republish carries the same ID, and the service sends
+            nothing for an ID it delivered within DELIVERY_RETAIN.
+        to:
+          type: string
+          format: email
+          maxLength: 254
+          description: >-
+            A bare email address of at most 254 bytes, such as
+            ana@example.com: no display name, comment or surrounding space.
+        template:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: ^[a-z0-9_]+$
+          description: The name of a template that the mail provider holds.
+        params:
+          type: object
+          maxProperties: 20
+          propertyNames:
+            pattern: ^[a-z0-9_]{1,64}$
+          additionalProperties:
+            type: string
+            maxLength: 1024
+          description: >-
+            The values the template uses: at most 20, each named like a
+            template and at most 1024 bytes of UTF-8.

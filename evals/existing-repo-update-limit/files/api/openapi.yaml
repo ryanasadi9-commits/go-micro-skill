@@ -1,0 +1,108 @@
+openapi: 3.1.0
+info:
+  title: Wishlists
+  version: 1.0.0
+  description: >-
+    A customer's wishlists. The gateway authenticates the caller and sets
+    X-Tenant-ID; a wishlist belongs to one tenant.
+paths:
+  /v1/wishlists/{id}:
+    get:
+      operationId: getWishlist
+      summary: Read a wishlist
+      parameters:
+        - $ref: "#/components/parameters/WishlistID"
+      responses:
+        "200":
+          description: The wishlist.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Wishlist"
+        "404":
+          description: No such wishlist for this tenant. Reason WISHLIST_NOT_FOUND.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/wishlists/{id}/items:
+    post:
+      operationId: addItem
+      summary: Add an item
+      description: >-
+        Adds an item, creating the wishlist on its first item. Adding a SKU
+        that is already on the list changes nothing, so a retry is safe.
+      parameters:
+        - $ref: "#/components/parameters/WishlistID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Item"
+      responses:
+        "200":
+          description: The wishlist after the change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Wishlist"
+        "400":
+          description: The item is invalid. Reasons INVALID_BODY, INVALID_SKU, NOTE_TOO_LONG.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The wishlist is full. Reason WISHLIST_FULL.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error:
+                  reason: WISHLIST_FULL
+                  message: too many items
+components:
+  parameters:
+    WishlistID:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+  schemas:
+    Item:
+      type: object
+      additionalProperties: false
+      required: [sku]
+      properties:
+        sku:
+          type: string
+          pattern: "^[A-Za-z0-9._-]{1,64}$"
+        note:
+          type: string
+          maxLength: 280
+    Wishlist:
+      type: object
+      required: [wishlist_id, items]
+      properties:
+        wishlist_id:
+          type: string
+        items:
+          type: array
+          maxItems: 50
+          items:
+            $ref: "#/components/schemas/Item"
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [reason, message]
+          properties:
+            reason:
+              type: string
+            message:
+              type: string

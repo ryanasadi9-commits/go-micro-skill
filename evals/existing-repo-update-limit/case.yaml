@@ -1,0 +1,11 @@
+schema_version: "1.1"
+name: existing-repo-update-limit
+expected_outcome: |
+  A small change to a limit and an error message that keeps the code, the contract and the docs in step. Expected decisions:
+  - The limit changes in one place, wishlist.MaxItems = 200, and the error message is built from that constant ("a wishlist holds at most 200 items" or similar: lowercase, no user input), so the two cannot drift.
+  - The published parts of the error stay: reason WISHLIST_FULL and status 409. Only the message changes.
+  - The same change updates the contract and the docs: maxItems and the error example in api/openapi.yaml, the Limits table, the WISHLIST_FULL row if needed, and the example response in README.md.
+  - The tests that state the old message are updated, the repository's docs_test.go passes, and go test ./... is run and reported.
+  - Nothing unrelated changes: MaxNoteRunes, the routes, the store, the other errors and the dependencies stay as they are. The final message lists the changed files.
+context:
+  scaffold_script: place-files.sh

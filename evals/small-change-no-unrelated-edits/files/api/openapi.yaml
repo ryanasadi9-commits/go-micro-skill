@@ -1,0 +1,52 @@
+openapi: 3.1.0
+info:
+  title: Catalog search
+  version: 1.0.0
+paths:
+  /v1/products:
+    get:
+      operationId: searchProducts
+      summary: Search products by title or brand
+      parameters:
+        - name: q
+          in: query
+          description: Text to find in the title or the brand, ignoring case. Empty matches every product.
+          schema:
+            type: string
+        - name: page_size
+          in: query
+          description: How many products to return.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: offset
+          in: query
+          description: How many matches to skip. Use next_offset from the previous page.
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: One page of matches, sorted by SKU.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [products]
+                properties:
+                  products:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        sku: {type: string}
+                        title: {type: string}
+                        brand: {type: string}
+                  next_offset:
+                    type: integer
+                    description: Present when another page exists.
+        "400":
+          description: A parameter is out of range. Reasons INVALID_PAGE_SIZE, INVALID_OFFSET.

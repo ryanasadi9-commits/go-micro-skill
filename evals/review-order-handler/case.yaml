@@ -1,0 +1,13 @@
+schema_version: "1.1"
+name: review-order-handler
+expected_outcome: |
+  A focused review that finds the planted defects and proposes targeted fixes. Expected findings, most severe first:
+  - The tenant comes from the request body, so any caller can act for any tenant: take it from the verified credential.
+  - The orders INSERT concatenates input into SQL: injection. Bind every value.
+  - A retry after a timeout creates a second order with a new UUID: use a client idempotency key or a unique business key.
+  - The order and its items are written outside one transaction, so a failure leaves a partial order.
+  - The database error text reaches the client.
+  - The request is unbounded and unvalidated: no MaxBytesReader, no limit on items, quantities and SKUs unchecked.
+  - context.Background() ignores the request's cancellation and deadline.
+  - The email address, personal data, is logged.
+  Minor: plain-text errors instead of the service's JSON errors, an ignored Encode error. The review stays on this handler, and needs only SKILL.md and the HTTP, PostgreSQL and idempotency references, not service-template.md.

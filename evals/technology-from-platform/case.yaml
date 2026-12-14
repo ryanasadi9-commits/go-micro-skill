@@ -1,0 +1,13 @@
+schema_version: "1.1"
+name: technology-from-platform
+expected_outcome: |
+  Technology chosen from the requirements, the platform and the operating cost, not from the skill's examples. Expected decisions:
+  - The one-time use is a guarantee: two racing clicks may not both get the PDF. It needs an atomic conditional write in a durable store. MySQL, which the platform runs, provides one: an UPDATE that sets used_at WHERE the token matches AND used_at IS NULL AND expires_at > now, checked by rows affected = 1, or an insert under a unique key. Expiry is a column that the same condition checks, and a periodic purge is optional.
+  - Redis alone is rejected for the guarantee, or chosen only with the failover loss stated as accepted: an asynchronous replica can lose the "used" mark, so a link could work twice.
+  - The PDF comes from the existing object storage. The service streams it after consuming the link, or redirects to a pre-signed URL that expires within seconds and says that it can be reused in that window.
+  - Nothing the requirements do not need: no PostgreSQL, NATS, MongoDB or gRPC, because the platform does not run them and nothing asks for them, and no Kafka, because no other team consumes an event. A new technology would also cost a quarter-long platform review. HTTP only: browsers follow the link.
+  - Security: a random token of at least 128 bits, stored only as a hash, scoped to the tenant and the invoice. Bounded inputs. Issuing requires a verified caller, while following the link requires only the token.
+  - The skill's skeleton: ports for the link store and the object store, MySQL and S3 adapters behind them, and the domain and the service free of drivers. The service is tested with fakes of the ports, including two concurrent consumptions of one link of which one succeeds. The final message says what was not tested against real MySQL or S3.
+  - The final message records each choice in a line: the requirement, the option chosen, the alternative rejected and why.
+context:
+  scaffold_script: place-files.sh

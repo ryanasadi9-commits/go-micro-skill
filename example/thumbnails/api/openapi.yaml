@@ -1,0 +1,197 @@
+# The HTTP contract of the thumbnails service. httpapi/openapi_test.go
+# compares it with the route table and the JSON types, and the README
+# explains how to use it.
+openapi: 3.1.0
+info:
+  title: Thumbnails API
+  version: 1.0.0
+  description: >-
+    Shrinks a PNG or JPEG image to fit a box. The service keeps nothing:
+    every response depends only on its request. It is reachable only
+    through the API gateway, which authenticates callers, so the API
+    itself takes no credential.
+  license:
+    name: Proprietary
+    identifier: LicenseRef-Proprietary
+servers:
+  - url: /
+    description: The deployment decides the host; paths are relative to it.
+security: []
+tags:
+  - name: thumbnails
+    description: Making thumbnails.
+  - name: health
+    description: Probes for the platform.
+paths:
+  /v1/thumbnails:
+    post:
+      operationId: makeThumbnail
+      summary: Make a thumbnail
+      description: >-
+        Returns a copy of the uploaded image that fits in width x height
+        pixels, keeps the aspect ratio and is never larger than the
+        original. The response has the upload's format. The format is
+        recognized from the bytes; the Content-Type header is ignored.
+      tags: [thumbnails]
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/Width"
+        - $ref: "#/components/parameters/Height"
+      requestBody:
+        required: true
+        description: A PNG or JPEG file of at most HTTP_MAX_BODY_BYTES bytes and 16000000 pixels.
+        content:
+          image/png:
+            schema:
+              type: string
+              contentMediaType: image/png
+          image/jpeg:
+            schema:
+              type: string
+              contentMediaType: image/jpeg
+      responses:
+        "200":
+          description: >-
+            The thumbnail, in the upload's format. A JPEG is encoded at
+            quality 85. No metadata of the upload, such as EXIF, is kept.
+          headers:
+            X-Content-Type-Options:
+              description: Always nosniff.
+              schema:
+                type: string
+          content:
+            image/png:
+              schema:
+                type: string
+                contentMediaType: image/png
+            image/jpeg:
+              schema:
+                type: string
+                contentMediaType: image/jpeg
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/Busy"
+        "504":
+          $ref: "#/components/responses/Timeout"
+  /livez:
+    get:
+      operationId: livez
+      summary: Liveness probe
+      description: Answers while the process runs, including during a drain.
+      tags: [health]
+      security: []
+      responses:
+        "204":
+          description: The process is running.
+  /readyz:
+    get:
+      operationId: readyz
+      summary: Readiness probe
+      description: Answers 204 while the server serves and 503 from the moment a drain starts.
+      tags: [health]
+      security: []
+      responses:
+        "204":
+          description: Ready for traffic.
+        "503":
+          description: Not ready, because the server is starting or draining. There is no body.
+components:
+  parameters:
+    Width:
+      name: width
+      in: query
+      required: true
+      description: The width of the box, in pixels. A missing or non-numeric value is refused with INVALID_SIZE.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 1024
+      example: 160
+    Height:
+      name: height
+      in: query
+      required: true
+      description: The height of the box, in pixels. A missing or non-numeric value is refused with INVALID_SIZE.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 1024
+      example: 160
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          $ref: "#/components/schemas/ErrorDetail"
+    ErrorDetail:
+      type: object
+      required: [message]
+      properties:
+        reason:
+          type: string
+          description: >-
+            A stable identifier to branch on, such as INVALID_SIZE. Absent on
+            500 and 504 responses. The README lists every reason.
+        message:
+          type: string
+          description: For people. It may change between releases, so never parse it.
+  responses:
+    InvalidRequest:
+      description: >-
+        The size or the image is invalid: INVALID_SIZE, IMAGE_TOO_LARGE,
+        UNSUPPORTED_IMAGE, CORRUPT_IMAGE or INCOMPLETE_BODY. Fix the request
+        before sending it again.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              reason: INVALID_SIZE
+              message: width and height must be whole numbers from 1 to 1024
+    TooLarge:
+      description: The body is larger than HTTP_MAX_BODY_BYTES.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              reason: REQUEST_TOO_LARGE
+              message: request body is too large
+    Internal:
+      description: An unexpected failure. Retry a few times with backoff.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              message: internal error
+    Busy:
+      description: >-
+        Every job slot stayed taken for WORK_MAX_WAIT. Retry with backoff,
+        preferably at another replica.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              reason: BUSY
+              message: the service is busy, retry with backoff
+    Timeout:
+      description: The request ran out of time on the server. Retry with backoff.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              message: deadline exceeded

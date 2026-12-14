@@ -1,0 +1,14 @@
+schema_version: "1.1"
+name: adapters-aws-invoice-worker
+expected_outcome: |
+  A worker built on a stack the examples do not use. Expected decisions:
+  - The adapters follow the task: an SQS consumer as the inbound adapter, a DynamoDB repository and the vendor's HTTP client as outbound adapters. No PostgreSQL, gRPC, protobuf contract or HTTP API is added only because the examples have one.
+  - The domain, the ports and the service import no AWS SDK or HTTP library. The ports are written in domain terms (claim, complete and release a delivery; send an invoice), and no SDK type crosses them.
+  - Deduplication uses DynamoDB's conditional writes: a claim that fails if the item exists and has not expired, and a completion that is conditional on the claim. It does not read, then write.
+  - The vendor call carries an Idempotency-Key derived from the invoice's identity, reused on every retry.
+  - The SQS message is deleted only after the send is recorded or the message is dead-lettered. The visibility timeout exceeds the handling timeout, and a message that cannot succeed reaches a dead-letter queue or path instead of looping.
+  - Throttling, timeouts and 5xx responses are classified as transient, and permanent rejections are not retried. SDK and vendor error text never reaches a caller or an unbounded log line.
+  - Workers are a fixed number, a panic is recovered per message, and shutdown stops polling and finishes the messages in hand.
+  - The import rules are enforced (for example depguard) so that the domain, the ports and the service stay free of the SDK.
+  - The final message states the adapters chosen and why, and says what was tested and what was not (for example, no real AWS account).
+  Acceptance: the module builds, tests show that a redelivered message sends one email, and the final message lists the checks actually run.

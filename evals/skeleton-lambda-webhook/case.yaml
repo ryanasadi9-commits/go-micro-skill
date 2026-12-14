@@ -1,0 +1,9 @@
+schema_version: "1.1"
+name: skeleton-lambda-webhook
+expected_outcome: |
+  The skill's skeleton on a serverless runtime. Expected decisions:
+  - cmd/<binary>/main.go calls application, which builds the dependencies once per Lambda instance (including reading the secret from Secrets Manager) and starts the runtime with the inbound adapter. The Lambda handler is an inbound adapter that translates the API Gateway event into a command and calls the service through an inbound port. An outbound port for queuing builds, implemented by an SQS adapter. The domain, ports and service import no AWS package, enforced by depguard.
+  - Signature: HMAC-SHA256 over the exact raw body (base64-decoded when API Gateway sets isBase64Encoded), compared in constant time, before any JSON decoding; a bad signature gets 401 with no detail. The body is bounded.
+  - Retries: the delivery ID travels with the build request and deduplicates it, for example as the deduplication ID of a FIFO queue, or with a stated consumer-side check. A failed enqueue answers 5xx so the provider retries; ignored events answer 202.
+  - The secret is a config.Secret-style value, never logged. No long-running server, signal handling or drain: the answer explains how the skeleton maps onto Lambda's lifecycle.
+  - Tests drive the handler with synthetic API Gateway events and a fake queue; the answer says what was not tested, such as a real AWS account.

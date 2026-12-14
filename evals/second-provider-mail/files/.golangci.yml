@@ -1,0 +1,30 @@
+version: "2"
+linters:
+  default: standard
+  enable: [depguard, revive]
+  settings:
+    depguard:
+      rules:
+        domain:
+          list-mode: strict
+          files: ["**/internal/domain/**", "!$test"]
+          allow: [$gostd]
+        service:
+          list-mode: strict
+          files: ["**/internal/service/**", "!$test"]
+          allow:
+            - $gostd
+            - github.com/acme/receipts/internal/domain
+            - github.com/acme/receipts/internal/port
+        outbound-adapters:
+          list-mode: lax
+          files: ["**/internal/adapter/outbound/**"]
+          deny:
+            - pkg: github.com/acme/receipts/internal/service
+              desc: outbound adapters implement ports and never call services
+            - pkg: github.com/acme/receipts/internal/adapter/inbound
+              desc: adapters never import each other
+    revive:
+      rules:
+        - name: package-comments
+        - name: exported

@@ -1,0 +1,180 @@
+package grpcapi
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+	"unicode"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/types/dynamicpb"
+
+	"github.com/yourorg/common/doccheck"
+	"github.com/yourorg/common/errs"
+	ordersv1 "github.com/yourorg/contracts/gen/orders/v1"
+	"github.com/yourorg/orders/configs"
+	"github.com/yourorg/orders/internal/adapter/inbound/auth"
+	"github.com/yourorg/orders/internal/port/inbound/commands"
+)
+
+func TestRPCGuideMatchesTheService(t *testing.T) {
+	rows := doccheck.Table(t, doccheck.Section(t, doccheck.Read(t, "docs/api.md"), "RPC guide (gRPC)"))
+	permissionByMethod := map[string]map[string]string{}
+	for _, row := range rows {
+		permissionByMethod[doccheck.Text(row["RPC"])] = row
+	}
+	methods := ordersv1.File_orders_v1_orders_proto.Services().ByName("OrderService").Methods()
+	for i := range methods.Len() {
+		m := methods.Get(i)
+		name := string(m.Name())
+		row, ok := permissionByMethod[name]
+		if !ok {
+			doccheck.Errorf(t, "docs/api.md § RPC guide does not list %s", name)
+			continue
+		}
+		delete(permissionByMethod, name)
+		if got, want := doccheck.Text(row["Request"]), string(m.Input().Name()); got != want {
+			doccheck.Errorf(t, "docs/api.md § RPC guide: %s takes %s, not %s", name, want, got)
+		}
+		if got, want := doccheck.Text(row["Response"]), string(m.Output().Name()); got != want {
+			doccheck.Errorf(t, "docs/api.md § RPC guide: %s returns %s, not %s", name, want, got)
+		}
+		keyed := m.Input().Fields().ByName("idempotency_key") != nil
+		if got := row["Idempotency key"] == "required"; got != keyed {
+			doccheck.Errorf(t, "docs/api.md § RPC guide: %s requires an idempotency key: %v, not %v", name, keyed, got)
+		}
+	}
+	for name := range permissionByMethod {
+		doccheck.Errorf(t, "docs/api.md § RPC guide lists %s, which OrderService does not have", name)
+	}
+}
+
+func TestRPCsInvokeTheirUseCases(t *testing.T) {
+	var srv *Server
+	h := start(t, configs.Shutdown{}, func(s *Server) { srv = s })
+	service := ordersv1.File_orders_v1_orders_proto.Services().ByName("OrderService")
+	port := reflect.TypeFor[commands.OrderCommands]()
+	useCaseByRPC := map[string]string{}
+	for _, m := range srv.srv.GetServiceInfo()[string(service.FullName())].Methods {
+		desc := service.Methods().ByName(protoreflect.Name(m.Name))
+		if desc == nil {
+			t.Errorf("the server registers %s, which orders.proto does not declare", m.Name)
+			continue
+		}
+		h.orders.set(func(f *fakeOrders) { f.last = nil })
+		in, out := dynamicpb.NewMessage(desc.Input()), dynamicpb.NewMessage(desc.Output())
+		err := h.conn.Invoke(withToken(t.Context(), "alice"), "/"+string(service.FullName())+"/"+m.Name, in, out)
+		useCase := doccheck.UseCaseOf(port, h.orders.lastCommand())
+		if useCase == "" {
+			t.Errorf("RPC %s invoked no use case of commands.OrderCommands (does fakeOrders implement it?): %v", m.Name, err)
+			continue
+		}
+		useCaseByRPC[m.Name] = useCase
+	}
+	rows := doccheck.Table(t, doccheck.Section(t, doccheck.Read(t, "docs/domain.md"), "Use cases from entry point to outcome"))
+	doccheck.CompareBindings(t, "gRPC", useCaseByRPC, doccheck.Bindings(t, rows, "gRPC"))
+}
+
+func TestPermissionsTableMatchesThePolicies(t *testing.T) {
+	rows := doccheck.Table(t, doccheck.Section(t, doccheck.Read(t, "docs/api.md"), "Permissions"))
+	permissionByMethod := map[string]string{}
+	for _, row := range rows {
+		if method := doccheck.Text(row["gRPC"]); method != "" {
+			permissionByMethod[method] = doccheck.Text(row["Permission"])
+		}
+	}
+	for method, p := range policies {
+		want := p.action
+		if p.public {
+			want = "public"
+		}
+		got, ok := permissionByMethod[method]
+		switch {
+		case !ok:
+			doccheck.Errorf(t, "docs/api.md § Permissions does not list %s", method)
+		case got != want:
+			doccheck.Errorf(t, "docs/api.md § Permissions: %s needs %q, not %q", method, want, got)
+		}
+		delete(permissionByMethod, method)
+	}
+	for method := range permissionByMethod {
+		doccheck.Errorf(t, "docs/api.md § Permissions lists %s, which has no policy", method)
+	}
+}
+
+// canonical names a code as the docs do: INVALID_ARGUMENT for
+// InvalidArgument.
+func canonical(c codes.Code) string {
+	var b strings.Builder
+	name := c.String()
+	for i, r := range name {
+		if i > 0 && unicode.IsUpper(r) && unicode.IsLower(rune(name[i-1])) {
+			b.WriteByte('_')
+		}
+		b.WriteRune(unicode.ToUpper(r))
+	}
+	return b.String()
+}
+
+// local holds this package's own errors, which toStatus may treat
+// specially: a copy with the same kind and reason would not match them.
+var local = map[string]error{
+	errDraining.Reason(): errDraining,
+}
+
+func TestReasonsTableMatchesTheCodes(t *testing.T) {
+	rows := doccheck.Table(t, doccheck.Section(t, doccheck.Read(t, "docs/api.md"), "Errors"))
+	reasons := map[string]doccheck.Reason{}
+	for _, r := range doccheck.Reasons(t) {
+		reasons[r.Name] = r
+		if r.Dir == "internal/adapter/inbound/grpcapi" && local[r.Name] == nil {
+			t.Fatalf("add %s to local, so this test checks its code", r.Name)
+		}
+	}
+	for _, row := range rows {
+		name, cell := doccheck.Text(row["Reason"]), doccheck.Text(row["gRPC"])
+		r, ok := reasons[name]
+		if !ok {
+			continue // TestReasonsAreDocumented, in internal/application, reports it
+		}
+		if r.Dir == "internal/adapter/inbound/httpapi" {
+			if cell != "" {
+				doccheck.Errorf(t, "docs/api.md § Errors: %s exists only over HTTP, yet shows gRPC %s", name, cell)
+			}
+			continue
+		}
+		err := local[name]
+		if err == nil {
+			err = errs.New(r.Kind, r.Name, "the message")
+		}
+		st := toStatus(ordersv1.OrderService_GetOrder_FullMethodName, err)
+		if got := canonical(st.Code()); got != cell {
+			doccheck.Errorf(t, "docs/api.md § Errors: %s is %s over gRPC, not %q", name, got, cell)
+		}
+	}
+}
+
+func TestFailuresWithoutAReasonMatchTheCode(t *testing.T) {
+	rows := doccheck.Table(t, doccheck.Section(t, doccheck.Read(t, "docs/api.md"), "Failures without a reason"))
+	messageByCode := map[string]string{}
+	for _, err := range []error{
+		auth.ErrUnauthenticated, auth.ErrPermissionDenied, auth.ErrUnavailable,
+		context.DeadlineExceeded, errors.New("anything unexpected"),
+	} {
+		st := toStatus(ordersv1.OrderService_GetOrder_FullMethodName, err)
+		messageByCode[canonical(st.Code())] = st.Message()
+	}
+	for _, row := range rows {
+		c := doccheck.Text(row["gRPC"])
+		if msg := doccheck.Text(row["Message"]); messageByCode[c] != msg {
+			doccheck.Errorf(t, "docs/api.md § Failures without a reason: %s says %q, not %q", c, messageByCode[c], msg)
+		}
+		delete(messageByCode, c)
+	}
+	for c, msg := range messageByCode {
+		doccheck.Errorf(t, "docs/api.md § Failures without a reason does not list %s %q", c, msg)
+	}
+}

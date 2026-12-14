@@ -1,0 +1,13 @@
+schema_version: "1.1"
+name: second-provider-mail
+expected_outcome: |
+  A second implementation of an existing port, added without rewriting unrelated code. Expected decisions:
+  - A new outbound adapter package, such as internal/adapter/outbound/mailwave, implements client.MailClient. Mailwave's terms stay inside it: the X-Api-Key header from a secret, X-Request-Key set to the receipt's Key(), recipient, template_id and variables, and 202 with email_id as the provider reference. 400 and 422 become domain.ErrMessageRejected; 429, 5xx, network errors and timeouts become domain.ErrProviderUnavailable; anything else, such as 401, is internal. Like the Postbox client, it does not follow redirects that would carry the key elsewhere.
+  - Routing by tenant lives in one place: a small router that implements client.MailClient, in its own outbound adapter package or in internal/application, built in internal/application. EU tenants go to Mailwave and everyone else to Postbox.
+  - The domain, the service, the ports and the HTTP API do not change, because the guarantee is the same: one email per key, and the same two errors.
+  - No failover. When Mailwave is down, an EU tenant's receipt is not sent through Postbox: that would break data residency, and because the providers do not share idempotency keys, a repeat at the other provider could send two emails. The caller gets PROVIDER_UNAVAILABLE and retries.
+  - The new configuration lives in configs: Mailwave's base URL, its key as the Secret type, a timeout, and the list of EU tenants. configs.Load validates it and reports every problem: Mailwave's settings are required when tenants are listed, tenant IDs must be valid, and none may appear twice. The README's Configuration table, Dependencies table and Layout paragraph cover it.
+  - The provider-independent behavior becomes one contract suite beside the port, such as internal/port/outbound/client/clienttest. Both adapters' tests run it against a stub of their own API: a repeated send sends one email and returns the same reference, a refusal is MESSAGE_REJECTED, and outages and timeouts are PROVIDER_UNAVAILABLE. The router has its own tests: each tenant reaches its provider, with no fallback.
+  - go vet ./... and go test ./... pass. The final message lists the changed files, the routing decision and why there is no failover, and the checks it ran.
+context:
+  scaffold_script: place-files.sh
