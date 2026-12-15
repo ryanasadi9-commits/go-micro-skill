@@ -241,6 +241,7 @@ Retry only when the operation is safe to repeat, the failure is transient and th
 - Test observable behavior. A port with several implementations, fakes included, has one contract suite beside it that each runs.
 - Drift tests check the documented routes, RPCs, permissions, subjects, fields, limits, reasons, configuration and flows against the code, and run the documented examples ([documentation](references/documentation.md#keep-the-docs-true)).
 - Logs are tested too: server errors carry their text, while panic values and secrets never appear.
+- A stated rate or latency target is measured under load, open loop, against the real store ([testing](references/testing.md#load-and-latency-targets)).
 - [testing](references/testing.md) has the patterns, the lint configuration and the CI steps.
 
 ## 12. Checklist before delivering
@@ -269,3 +270,4 @@ Where applicable:
 - [ ] **Workers and events**: bounded concurrency, acknowledgment after durable acceptance, deduplication, recovery.
 - [ ] **Remote calls**: deadlines, bounded retries, translated errors. Multi-step operations define recovery.
 - [ ] **Money and measurements**: explicit units, precision, bounds, signs and rounding.
+- [ ] **Stated rate or latency targets**: measured with the real binary and store, open loop, at the stated rate and above, with p99, the ceiling and its limit and the environment reported, or reported as not measured.

@@ -183,6 +183,16 @@ The user asked for proto files without comments, with names and docs enough to u
 - **Existing repositories.** A repository whose protos have comments keeps them until someone asks for them to go. Then they are sorted first, as for Go code: what they know that a name cannot say moves to the guide, and published names stay even when a comment shows a name is unclear (`amount` in minor units stays `amount`; a better name is a migration for the next version).
 - **Evals.** A new case, `proto-comments-to-docs`, asks for the comments to be removed from a payouts contract whose comments hold minor units, a currency allowlist, the meaning of each status, presence rules and a deprecated field kept for old app versions. It checks that the protos have no comments, buf no longer requires them, every fact reached the API page and no published name or number changed. `inventory-reservations` now expects a proto without comments and an RPC guide that covers it.
 
+## Measured targets and database outages
+
+The user asked whether a service built with the previous revision could serve high request rates within 20 ms. Answering meant a load test of that service. It turned up four things the skill should say for every service.
+
+- **Targets are measured.** The skill asked a design to state its targets but never said how to check them. `testing.md` has a new section, [load and latency targets](references/testing.md#load-and-latency-targets): run the real binary, store and credentials, open loop, with each request timed from its scheduled start; run at the stated rate and above it to find the ceiling; report p50, p99, p99.9 and max with the achieved rate, the errors and the environment; name what limits the ceiling; run reads and writes together, and outages under load. SKILL.md §11 and its checklist point to it. `system-design.md` asks the note to say how each target will be measured and what the hot path's ceiling is.
+- **A database that is down is Unavailable.** The example's `classify` relied on `pgconn.SafeToRetry`, which covers a statement that never reached the server but not a connection that could not be made. With PostgreSQL stopped, every request failed as Internal, although `docs/api.md` and the runbook promised `UNAVAILABLE`. `classify` now also maps `*pgconn.ConnectError`, too many connections (`53300`), and the codes a server sends while it shuts down, crashes or starts (`57P01` to `57P03`), as in a failover. A failed password stays internal, because a retry will not fix it. Two new tests that need no database check this.
+- **Pool size.** pgx's default pool is the number of CPUs, at least 4. The load test reached it: reads by ID peaked at about 5,500 per second with 4 connections, and 7,100 with 16, on the same machine. `postgres.md` now says to size `MaxConns` from the peak rate and the time a connection is held, keep all replicas' pools under the database's `max_connections`, and keep the default when no load is stated.
+- **A row that every write updates.** A global revision counter capped writes at about 1,400 per second, whatever the number of replicas, because each write holds its lock until it commits. `postgres.md` says to lock such a row last in the transaction and to measure its ceiling when the design depends on one.
+- **Evals.** `design-ticket-scanning` has a new grader: the design says how its 300 ms target will be verified, or that it is not yet measured.
+
 ## How this was verified
 
 The examples were built and tested with Go 1.27.5 (their modules declare `go 1.26.0`), grpc-go 1.86.0, pgx 5.13.0, golang-jwt 5.4.0, keyfunc 3.9.2, protobuf 1.36.12, protoc-gen-go-grpc 1.6.2, nats.go 1.56.0, nats-server 2.15.3, buf 1.76.0, golangci-lint 2.16.0 and PostgreSQL 16.15.
@@ -325,15 +335,23 @@ Checked again for the revision on protobuf without comments, with the same tools
 
 Not run in this revision: `govulncheck` and the evals themselves, for the same reasons.
 
+Checked again for the revision on measured targets and database outages, with the same tools:
+
+- `TestUnreachableDatabaseIsUnavailable` and `TestServerRestartCodesAreUnavailable` fail with the previous `classify` and pass with the new one. Two new planted mistakes, one that drops the connection-error check and one that drops the restart codes, were caught, as were the other 40, and every file was restored byte for byte. The 11 variants of `orders` behave as before.
+- All five modules: gofmt, `go mod tidy -diff` and `go vet` clean, `golangci-lint run` reporting no issues, and `go test -race` passing, `orders` against PostgreSQL 16 with no test skipped. All 384 relative links and anchors resolve, and all 59 excerpts match their source.
+- `design-ticket-scanning` loads in `claude plugin eval` with a cost ceiling of zero.
+
+Not run in this revision: `govulncheck` and the evals themselves, for the same reasons.
+
 The commands for the contract and diagram validators are in [documentation](references/documentation.md#validate-what-tools-can-check).
 
 ## Running the evals
 
-Each folder in `evals/` is one case: `prompt.md` is the task as a user would type it, `case.yaml` describes a good result, and each file in `graders/` is one check. Of the 360 graders, 200 are statements a judge model checks against the run, 131 are deterministic (a regular expression over the files created or over one file, a file that must exist, or a count of tool calls), and 29 report whether the skill was loaded, which counts only as an indicator when a baseline runs. The fifteen cases that change, review or document an existing repository, or choose from a platform's offer, start from the files in their `files/` folder.
+Each folder in `evals/` is one case: `prompt.md` is the task as a user would type it, `case.yaml` describes a good result, and each file in `graders/` is one check. Of the 361 graders, 201 are statements a judge model checks against the run, 131 are deterministic (a regular expression over the files created or over one file, a file that must exist, or a count of tool calls), and 29 report whether the skill was loaded, which counts only as an indicator when a baseline runs. The fifteen cases that change, review or document an existing repository, or choose from a platform's offer, start from the files in their `files/` folder.
 
 | Case | What it tests |
 |---|---|
-| `design-ticket-scanning` | A design from business requirements with no stack given: load, consistency, offline trade-off, security, no code |
+| `design-ticket-scanning` | A design from business requirements with no stack given: load, consistency, offline trade-off, security, how the latency target is measured, no code |
 | `design-two-workloads` | Different technologies for different workloads on the same platform (an audit log and feature flags) |
 | `requested-stack-mongodb-rabbitmq` | An explicitly requested stack with storage other than PostgreSQL, and the guarantees carried over |
 | `patterns-shipping-rates` | Patterns where the problem calls for them: one port per carrier, scatter-gather under a deadline, a circuit breaker |

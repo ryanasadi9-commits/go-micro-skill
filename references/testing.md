@@ -2,7 +2,7 @@
 
 What to test at each layer, the patterns the examples use, the cases to cover for each capability a service has, the CI steps and the lint configuration. The requirements hold with any technology; the patterns show them with the examples' technologies, and a service built on others tests the same things with that technology's tools. `// ...` marks omitted lines.
 
-Contents: [what to test where](#what-to-test-where) · [patterns](#patterns): [policy coverage](#every-registered-method-has-a-policy), [the real server in memory](#the-real-server-in-memory), [PostgreSQL on a fresh schema](#postgresql-on-a-fresh-schema), [races](#races-are-tests-too), [one contract suite per port](#one-contract-suite-per-port), [docs that fail when they drift](#docs-that-fail-when-they-drift), [time without sleeping](#time-without-sleeping) · [cases to cover](#cases-to-cover) · [CI](#ci) · [lint configuration](#lint-configuration)
+Contents: [what to test where](#what-to-test-where) · [patterns](#patterns): [policy coverage](#every-registered-method-has-a-policy), [the real server in memory](#the-real-server-in-memory), [PostgreSQL on a fresh schema](#postgresql-on-a-fresh-schema), [races](#races-are-tests-too), [one contract suite per port](#one-contract-suite-per-port), [docs that fail when they drift](#docs-that-fail-when-they-drift), [time without sleeping](#time-without-sleeping) · [cases to cover](#cases-to-cover) · [load and latency targets](#load-and-latency-targets) · [CI](#ci) · [lint configuration](#lint-configuration)
 
 ## What to test where
 
@@ -207,6 +207,21 @@ Each bullet applies where the service has that capability.
 - **Lifecycle**: startup fails and unwinds when a dependency is missing, health and readiness follow serving and draining, and a drain that runs out of time cancels the rest and fails the exit.
 - **Workers**: a crash between commit and acknowledgment, duplicate and reordered events, lease expiry, shutdown during processing.
 - **Remote calls**: a timeout after the provider accepted the request. Streams: slow readers, disconnects, cancellation, drains and resuming ([streaming](streaming.md) lists the tests).
+
+## Load and latency targets
+
+When a design, ticket or SLO states a rate or a latency, measure the service against it before anyone relies on it. Functional tests cannot show it: queueing, pool limits, lock contention and the store's own costs appear only under load.
+
+- **What runs.** The real binary, store, schema and indexes, with a data size close to production, real credentials and the real transport. Token verification, TLS and serialization cost CPU on every call, so leave them in. Fake only services outside the system, and give the fakes their expected latency.
+- **Rates.** Run each hot operation at the stated peak, then above it until it misses a target, to find the ceiling and the margin. Hold each rate long enough for pools, caches and the store's background work to settle: seconds to compare two builds, minutes or more for a figure others will rely on.
+- **Open loop.** Send requests on a schedule and measure each from its scheduled start. A closed loop, where each worker waits for an answer before sending the next request, slows down with the service and hides the queueing that callers would see.
+- **What to report.** For each operation and rate: the achieved rate, p50, p99, p99.9 and max, the errors by kind, and the target. Name the environment (CPUs, where the load generator and the store ran, network, TLS, data size, run length). Numbers from one machine over loopback are a best case for latency, not a production figure.
+- **The ceiling and its limit.** Say what stopped it: CPU, the connection pool, a lock or a row that every write updates, the store's commit flush, a remote dependency. Each moves differently with replicas: CPU scales out, one hot row does not ([postgres](postgres.md#concurrency-control)).
+- **Reads and writes together.** Run the mix the design expects, because writes hold locks and connections that reads also need.
+- **Outages.** Where the design promises behavior while a dependency is down, such as serving from a snapshot, stop the dependency under load and check the latency, the errors callers get and the log levels.
+- **Tools and when.** A load generator for the protocol, such as ghz for gRPC or vegeta and k6 for HTTP, or a short Go program for a flow they cannot drive, such as one that seeds state or carries versions between calls. Run it before a release that changes the hot path or the target, not on every commit, and record the results beside the design with the date, the commit and the environment.
+
+A target that was not measured is reported as not measured, with what would measure it.
 
 ## CI
 

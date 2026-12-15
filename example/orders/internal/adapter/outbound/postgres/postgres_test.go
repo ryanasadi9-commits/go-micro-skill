@@ -131,6 +131,33 @@ func TestStatementTimeoutIsUnavailable(t *testing.T) {
 	}
 }
 
+func TestUnreachableDatabaseIsUnavailable(t *testing.T) {
+	cfg, err := pgxpool.ParseConfig("postgres://orders@127.0.0.1:1/orders?sslmode=disable&connect_timeout=2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	_, err = NewOrderRepository(pool).GetOrder(t.Context(), repository.OrderRef{TenantID: "t1", CustomerID: "alice", OrderID: "o1"})
+	if !errors.Is(err, errs.ErrUnavailable) {
+		t.Fatalf("a database that refuses connections: got %v, want Unavailable", err)
+	}
+}
+
+func TestServerRestartCodesAreUnavailable(t *testing.T) {
+	for _, code := range []string{"53300", "57P01", "57P02", "57P03"} {
+		if err := classify(&pgconn.PgError{Code: code}); !errors.Is(err, errs.ErrUnavailable) {
+			t.Errorf("SQLSTATE %s: got %v, want Unavailable", code, err)
+		}
+	}
+	if err := classify(&pgconn.PgError{Code: "28P01"}); errors.Is(err, errs.ErrUnavailable) {
+		t.Error("a failed password is not transient, yet it was classified Unavailable")
+	}
+}
+
 func TestSchemaGuards(t *testing.T) {
 	pool := testDB(t)
 	repo := NewOrderRepository(pool)

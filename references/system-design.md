@@ -15,7 +15,7 @@ Contents: [how deep to go](#how-deep-to-go) · [the questions](#the-questions) �
 ## The questions
 
 1. **Functional requirements.** The operations, who performs each, and the invariants that must always hold. They become the commands, the domain rules and the business errors.
-2. **Non-functional requirements.** Latency (p99, not the average), peak throughput, availability, durability, retention and compliance, as numbers or as labeled assumptions. They set the budgets, the store and the number of replicas.
+2. **Non-functional requirements.** Latency (p99, not the average), peak throughput, availability, durability, retention and compliance, as numbers or as labeled assumptions. They set the budgets, the store and the number of replicas, and the note says how each target will be measured ([load and latency targets](testing.md#load-and-latency-targets)).
 3. **Boundaries and responsibilities.** What this service owns and what it leaves to others. A new service is justified when it owns a business capability and its data, or needs a different scaling, release or security profile. Otherwise it is a package in an existing service, and the note says so.
 4. **Data ownership and flow.** For each piece of data: its owner, who is its only writer; who reads it; how copies stay in step (events, API calls, replication); and which copy wins when they disagree. This decides the outbound ports and the events the service publishes.
 5. **Workload.** Peak requests or messages per second, payload sizes, fan-out, concurrent connections, and data growth per day and over the retention period ([estimating](#estimating)). This decides whether one instance or memory is enough, and sizes pools, partitions and limits.
@@ -23,7 +23,7 @@ Contents: [how deep to go](#how-deep-to-go) · [the questions](#the-questions) �
 7. **Consistency and durability.** Per operation: must a read see the latest write; may two replicas both succeed; what may be lost in a crash (nothing, the last second, anything that can be rebuilt). This selects the atomic units and the store ([guarantees](technology-selection.md#guarantees-and-their-mechanisms)).
 8. **Synchronous or asynchronous.** Call synchronously when the caller needs the result to continue and can wait for it. Go asynchronous when the work outlives the request, fans out or must survive the receiver's outage. Asynchronous work brings duplicates, reordering, lag and a dead-letter path with it.
 9. **Storage and caching.** The access patterns first, then the technology. A cache only for a load or a latency that the source cannot meet, and with a freshness bound.
-10. **Concurrency and coordination.** What replicas contend for and the atomic operation that settles it; what must run once, such as a job or a lease; the concurrency model inside the process (SKILL.md §9).
+10. **Concurrency and coordination.** What replicas contend for, the atomic operation that settles it and the rate that contention allows; what must run once, such as a job or a lease; the concurrency model inside the process (SKILL.md §9).
 11. **Failure scenarios and recovery.** For each dependency and each step: it is slow, it is down, it refuses, it accepts but the answer is lost, the input is duplicated or out of order, the process crashes between two steps. For each, what the service does and how it recovers: retry, reconcile, compensate, dead-letter or alert. These become the error classification, the retry rules and the tests.
 12. **Security and trust boundaries.** Who calls and how each caller is verified, the tenant model, which data is personal or secret, what crosses each boundary, and what an attacker controls, which is every input. These become the auth adapter, the access table, the limits and the logging rules.
 13. **Operations and cost.** What each new technology costs to run (on-call, upgrades, backups, money at the expected load), how the service is deployed, observed and rolled back, and what its first incident would look like.
@@ -76,6 +76,7 @@ Keep it to one or two pages, and keep it there as the service grows. An answered
 
 ## Load
 - <the estimate, with its inputs>
+- <the hot path's expected ceiling and what limits it; how the targets will be measured>
 
 ## Guarantees and failures
 | Operation or step | Guarantee and retry behavior | Failure and recovery |

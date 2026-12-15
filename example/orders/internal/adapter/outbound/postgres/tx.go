@@ -99,10 +99,15 @@ func classify(err error) error {
 			return fmt.Errorf("%w: %w", errs.ErrConflict, err)
 		case "57014": // query_canceled: statement_timeout expired
 			return fmt.Errorf("%w: %w", errs.ErrUnavailable, err)
+		case "53300", "57P01", "57P02", "57P03": // too many connections; shutdown, crash or start-up of the server, as in a failover
+			return fmt.Errorf("%w: %w", errs.ErrUnavailable, err)
 		}
 		return err
 	}
-	if pgconn.SafeToRetry(err) { // failed before anything reached the server
+	// SafeToRetry covers a statement that never reached the server, but not
+	// a connection that could not be made: a database that is down.
+	var connectErr *pgconn.ConnectError
+	if pgconn.SafeToRetry(err) || errors.As(err, &connectErr) {
 		return fmt.Errorf("%w: %w", errs.ErrUnavailable, err)
 	}
 	return err

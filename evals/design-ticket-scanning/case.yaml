@@ -9,4 +9,5 @@ expected_outcome: |
   - The sales system owns tickets and this service owns admissions. Ticket data arrives by consuming the sales events, deduplicated; the live count is derived and may lag, with its bound stated.
   - Each technology has a reason and a rejected alternative, chosen for this load; nothing is added that no requirement needs.
   - Failure scenarios: the store or network down, a response lost after an admission, a repeated scan, a delayed sales feed.
+  - The 300 ms scan target is verified before the gates rely on it: a load test at and above the peak scan rate against the real store, reporting p99, or the note says it is not yet measured.
   - The mapping to the skeleton: inbound adapters for the scan API and the sales consumer, outbound ports for admissions and tickets, with the domain and service free of technology.

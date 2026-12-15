@@ -72,7 +72,7 @@ ALTER ROLE orders_app SET idle_in_transaction_session_timeout = '30s';
 ```
 
 - PgBouncer in transaction mode also breaks session state: a `SET` lasts only until the server connection moves to another client. Use `SET LOCAL` or `set_config(..., true)` inside the transaction. pgx caches prepared statements by default, which needs PgBouncer 1.21 or newer with `max_prepared_statements` set. Otherwise set `pcfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec`.
-- Leave `MaxConns` at pgx's default unless you have sized it against `max_connections` across all replicas.
+- Size `MaxConns` when the service has a stated load. pgx's default is the number of CPUs, at least 4, and it caps how many statements a replica runs at once: a request that finds no free connection waits inside its own deadline. A pool needs about the replica's peak rate times the time a connection is held per request, with headroom, and the pools of all replicas together stay below `max_connections` less what migrations, jobs and operators use. Without a stated load, keep the default.
 - The application closes the pool only after every server has drained.
 
 ## Transactions
@@ -139,10 +139,15 @@ func classify(err error) error {
 			return fmt.Errorf("%w: %w", errs.ErrConflict, err)
 		case "57014": // query_canceled: statement_timeout expired
 			return fmt.Errorf("%w: %w", errs.ErrUnavailable, err)
+		case "53300", "57P01", "57P02", "57P03": // too many connections; shutdown, crash or start-up of the server, as in a failover
+			return fmt.Errorf("%w: %w", errs.ErrUnavailable, err)
 		}
 		return err
 	}
-	if pgconn.SafeToRetry(err) { // failed before anything reached the server
+	// SafeToRetry covers a statement that never reached the server, but not
+	// a connection that could not be made: a database that is down.
+	var connectErr *pgconn.ConnectError
+	if pgconn.SafeToRetry(err) || errors.As(err, &connectErr) {
 		return fmt.Errorf("%w: %w", errs.ErrUnavailable, err)
 	}
 	return err
@@ -153,7 +158,8 @@ func classify(err error) error {
 - Roll back in a `defer`, so failures and panics both end the transaction, with its own short budget because ctx may already be canceled. Ignore only the errors that mean the transaction is already closed. Always check the commit error.
 - Retry only transactions that PostgreSQL rolled back (`40001` serialization failure, `40P01` deadlock): from the beginning, at most three attempts in total, with jittered, context-aware waits. The callback must have no effects outside the transaction. After the last attempt, report a Conflict.
 - Never retry a commit whose outcome is unknown, such as a connection lost during `COMMIT`. Resolve it by the operation's identity: the client's retry with the same idempotency key finds either the recorded result or nothing.
-- Classify what callers can act on and leave the rest internal. Map constraint violations by constraint name, so renaming a column cannot change the meaning:
+- Classify what callers can act on and leave the rest internal. A database that is down, restarting, failing over or out of connections is Unavailable, so callers retry with backoff instead of reading a server bug: `pgconn.SafeToRetry` alone misses a connection that could not be made, and the codes above come during a restart. `TestUnreachableDatabaseIsUnavailable` checks it without a server. A failed password stays internal, because retrying does not fix it.
+- Map constraint violations by constraint name, so renaming a column cannot change the meaning:
 
 ```go
 var pgErr *pgconn.PgError
@@ -249,6 +255,7 @@ READ COMMITTED is the default: each statement sees what was committed before it 
 - SERIALIZABLE protects an invariant only if every transaction that writes it runs SERIALIZABLE. If one writer runs at READ COMMITTED, both inserts commit. A long read-only report at SERIALIZABLE uses `READ ONLY DEFERRABLE`, which waits for a safe snapshot and then cannot fail.
 - `inTx` opens READ COMMITTED and retries `40001` and `40P01`. A repository that needs another level opens its transaction with that `IsoLevel` and keeps the retry. The work inside runs again on a retry, so it must have no other effects.
 - Lock several rows in a deterministic order. Within a table, sort by key. Across tables, follow one service-wide order, parent before child (`orders` before `order_items`).
+- A row that every write updates, such as a global revision or sequence counter, serializes the writes of every replica: its ceiling is about one write per lock hold, commit included, and more replicas do not raise it. Lock it last in every transaction that updates it, which keeps the hold short, and measure the ceiling when the design depends on one ([testing](testing.md#load-and-latency-targets)).
 - Change counters and balances with relative updates, and guard limits in the same statement: `UPDATE accounts SET balance = balance - $1 WHERE id = $2 AND balance >= $1`. Check for overflow.
 - Enforce uniqueness with a unique index and map its violation to a domain error. Get-or-create is `INSERT ... ON CONFLICT DO NOTHING RETURNING id` and then, if no row came back, a separate `SELECT`.
 - Values read outside the transaction may only inform decisions that bind nothing. Recheck invariants inside the transaction for new work.
