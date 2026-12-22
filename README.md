@@ -1,6 +1,6 @@
 # Go microservice rules, version 2
 
-A rulebook for designing, building and reviewing Go microservices, packaged as a Claude Code skill, with three reference services whose code compiles and whose tests pass. It revises the original single-file "Go Microservice Template and Rulebook". The architecture, the layers and most rules are the same. The changes fix bugs in the examples, tighten the security defaults and make the rules cheaper for an assistant to load. A later revision added a design phase sized to the task, with the technologies and design patterns chosen per task within the fixed architecture ([below](#engineer-and-architect)). The latest adds the domain's language, code that is easy to review and extend, and documentation for every service that tests keep true ([below](#maintainability-and-service-documentation)).
+A rulebook for designing, building and reviewing Go microservices, packaged as a Claude Code skill, with three reference services whose code compiles and whose tests pass. It revises the original single-file "Go Microservice Template and Rulebook". The architecture, the layers and most rules are the same. The changes fix bugs in the examples, tighten the security defaults and make the rules cheaper for an assistant to load. A later revision added a design phase sized to the task, with the technologies and design patterns chosen per task within the fixed architecture ([below](#engineer-and-architect)). Another added the domain's language, code that is easy to review and extend, and documentation for every service that tests keep true ([below](#maintainability-and-service-documentation)). The latest makes services correct with several replicas and growing data, and puts what is not about one service in `pkg/` and tests in `test/` folders ([below](#replicas-growing-data-pkg-and-test-folders)).
 
 ## Install
 
@@ -13,7 +13,7 @@ Claude Code loads `SKILL.md` when a task matches its description, and reads the 
 
 ## Files
 
-`SKILL.md` holds the rules every task needs: how much design a task needs, how to choose its technology and patterns, generation rules, layout, imports, naming, errors, security, logging, concurrency, data, tests and a checklist. It is 35 KB, under half the original's 71 KB. The detail lives in references that load only when a task needs them:
+`SKILL.md` holds the rules every task needs: how much design a task needs, how to choose its technology and patterns, generation rules, layout, imports, naming, errors, security, logging, concurrency, data, tests and a checklist. It is 39 KB, a little over half the original's 71 KB. The detail lives in references that load only when a task needs them:
 
 | File | Contents |
 |---|---|
@@ -29,6 +29,7 @@ Claude Code loads `SKILL.md` when a task matches its description, and reads the 
 | `references/http.md` | Server, routes, middleware, JSON errors, readiness, outbound clients |
 | `references/postgres.md` | Pool and limits, transactions, queries, locking, schema, row-level security, migrations |
 | `references/idempotency.md` | Choosing a mechanism, keyed writes step by step, retention, acceptance tests |
+| `references/scaling.md` | Running with several replicas and growing data: claimed jobs, retention, bounded queries, retries that never block, the outbox relay, consumers, the cost of a request |
 | `references/service-types.md` | CRUD, ledger, consumers, gateways, integrations, reporting, workflows, stateless compute, batch |
 | `references/streaming.md` | Server streams, SSE and WebSockets: backpressure, limits, resume positions, lifetime, draining, clients |
 | `references/adapters.md` | What every adapter must do, and how to add one for a technology without a reference |
@@ -36,7 +37,7 @@ Claude Code loads `SKILL.md` when a task matches its description, and reads the 
 | `references/testing.md` | Test patterns, required cases, CI steps, lint configuration |
 | `operations.md` | For people, not the assistant: ownership, rollout, database changes across releases, contract retirement |
 | `example/` | Shared modules `common` and `contracts`, and three services: `orders` (gRPC, HTTP, PostgreSQL), `thumbnails` (stateless HTTP) and `notifications` (NATS consumer and mail provider), each with its documentation and the tests that keep it true |
-| `evals/` | Twenty-nine test cases for the skill, in the layout `claude plugin eval` reads |
+| `evals/` | Thirty-one test cases for the skill, in the layout `claude plugin eval` reads |
 | `scripts/check-excerpts.py` | Checks that the excerpts in the documents still match `example/` |
 | `scripts/check-links.py` | Checks every relative link and anchor in the Markdown files |
 
@@ -193,6 +194,29 @@ The user asked whether a service built with the previous revision could serve hi
 - **A row that every write updates.** A global revision counter capped writes at about 1,400 per second, whatever the number of replicas, because each write holds its lock until it commits. `postgres.md` says to lock such a row last in the transaction and to measure its ceiling when the design depends on one.
 - **Evals.** `design-ticket-scanning` has a new grader: the design says how its 300 ms target will be verified, or that it is not yet measured.
 
+## Replicas, growing data, pkg and test folders
+
+A code review of three services built with the previous revision found the structure and discipline strong and the services not ready for load. Much of what it found came from the skill and its examples: no rule about a second replica, an idempotency table the example never pruned, database tests that skipped quietly, a lint file copied per service, and server code each service would copy. The user also asked for generic code in a `pkg/` folder beside `cmd` and `internal`, and for tests in folders of their own.
+
+| Found | The skill now says | The examples now |
+|---|---|---|
+| A job runs on every replica | The scheduler claims each run, so no job can forget | `orders/pkg/jobs` with a PostgreSQL claimer, tested with two schedulers |
+| Tables grow without limit | Every table has retention, deleted in batches | A claimed job prunes idempotency keys |
+| One failing item delays all the others | Back off and count per item, then set it aside; an outage is not the item's fault | A consumer test shows a failing message does not hold back the next |
+| Queries grow with a tenant's data | Keyset pages, no `OFFSET` or per-page count, batches in events and jobs | |
+| Every request pays several store calls; one global guard rejects all tenants | Cache with a stated staleness; readiness only for what every request needs; scope guards per tenant | |
+| A large shared module that owns the services | Small opt-in packages; code moves to `common` on its second user | `common/httpserver` and `common/panics`, each optional |
+| Lint and shared code copied per service | One `.golangci.yml` at the root, and a test per service that its rules name it | `doccheck.LintCoversService`; lll, nestif and gocognit added |
+| Database tests skip and the build is green | They fail without a database; `-short` leaves them out openly | `orders/pkg/pgtest` |
+| Docs that pass their checks and are false | A guarantee names the test that proves it, and the named test must exist | `doccheck.TestNames` |
+| Private metaphors, nested closures, long lines | The field's words, flat wiring, one retry rule per loop, 120 columns | |
+
+- **pkg/.** What would work unchanged in another service is in `pkg/<capability>/`, imports nothing of the service, and is translated to the port's words by a thin adapter: `orders/pkg/{auth,grpcserver,pgdb,idempotency,jobs,jsonbody,pgtest}`, `thumbnails/pkg/{imaging,upload}`, `notifications/pkg/{jetconsumer,mailapi,natsconn,natstest}`.
+- **test/.** Every package's tests are in a `test/` folder beside it, in package `<name>_test`, so they use what the package exports. Constructors take clocks and limits, so no test reaches into a private field.
+- **The outbox.** `scaling.md` gives its SQL, which was run by hand against PostgreSQL 16. No example has an outbox, so no test keeps that SQL true.
+- **Checks in this revision.** All five modules are gofmt-clean and tidy, and pass vet, `golangci-lint run` with the one root configuration and `go test -race` against PostgreSQL 16, with no test skipped. `buf lint` passes, and the OpenAPI, AsyncAPI and Mermaid sources validate. 49 planted mistakes, among them an unclaimed job, a claim that ignores its period, retention that deletes new rows, a consumer that retries in place and a service missing from the lint rules, were each caught, and every file was restored byte for byte. The first run missed the retry in place, so that test was tightened. The 11 variants of `orders` behave as intended. Nine planted forbidden imports were reported by depguard. All 31 eval cases load in `claude plugin eval` with a cost ceiling of zero; they have not been run.
+- **Evals.** `scale-out-to-three-replicas` gives a small service with an unclaimed job, a relay that one bad event stalls and an `OFFSET` listing. `external-api-client-layout` asks for a service that calls a provider, and checks `pkg/`, the adapter and the `test/` folders.
+
 ## How this was verified
 
 The examples were built and tested with Go 1.27.5 (their modules declare `go 1.26.0`), grpc-go 1.86.0, pgx 5.13.0, golang-jwt 5.4.0, keyfunc 3.9.2, protobuf 1.36.12, protoc-gen-go-grpc 1.6.2, nats.go 1.56.0, nats-server 2.15.3, buf 1.76.0, golangci-lint 2.16.0 and PostgreSQL 16.15.
@@ -295,13 +319,13 @@ cd example/thumbnails && go test -race ./...
 cd example/notifications && go test -race ./...
 ```
 
-The PostgreSQL tests skip themselves unless `DB_TEST_URL` names a database they may write to. Each test creates and drops its own schema. For example, with a local server:
+The PostgreSQL tests need `DB_TEST_URL` to name a database they may write to, and fail without it; `go test -short` leaves them out. Each test creates and drops its own schema. For example, with a local server:
 
 ```bash
 cd example/orders && DB_TEST_URL='postgres://user:password@localhost:5432/orders_test' go test -race ./...
 ```
 
-To lint, use a golangci-lint 2.x built with Go 1.26 or newer (2.16.0 was used here); a build made with an older Go refuses the module. Each service has its own configuration:
+To lint, use a golangci-lint 2.x built with Go 1.26 or newer (2.16.0 was used here); a build made with an older Go refuses the module. One configuration at `example/.golangci.yml` covers every module; run it in each:
 
 ```bash
 cd example/orders && golangci-lint run
@@ -347,7 +371,7 @@ The commands for the contract and diagram validators are in [documentation](refe
 
 ## Running the evals
 
-Each folder in `evals/` is one case: `prompt.md` is the task as a user would type it, `case.yaml` describes a good result, and each file in `graders/` is one check. Of the 361 graders, 201 are statements a judge model checks against the run, 131 are deterministic (a regular expression over the files created or over one file, a file that must exist, or a count of tool calls), and 29 report whether the skill was loaded, which counts only as an indicator when a baseline runs. The fifteen cases that change, review or document an existing repository, or choose from a platform's offer, start from the files in their `files/` folder.
+Each folder in `evals/` is one case: `prompt.md` is the task as a user would type it, `case.yaml` describes a good result, and each file in `graders/` is one check. Of the 382 graders, 211 are statements a judge model checks against the run, 140 are deterministic (a regular expression over the files created or over one file, a file that must exist, or a count of tool calls), and 31 report whether the skill was loaded, which counts only as an indicator when a baseline runs. The sixteen cases that change, review or document an existing repository, or choose from a platform's offer, start from the files in their `files/` folder.
 
 | Case | What it tests |
 |---|---|
@@ -373,6 +397,8 @@ Each folder in `evals/` is one case: `prompt.md` is the task as a user would typ
 | `docs-drift-review` | A docs review that finds a wrong route in a diagram, an outdated limit, a missing test file and a copied flow, leaves a legacy route and a provider call alone, and adds structural checks |
 | `receipt-retry-window` | Duplicate emails after a long provider outage: repeats past the provider's idempotency window or to another provider are dead-lettered, and the README states the real guarantee |
 | `panic-log-redaction` | Panic logging that keeps request data out of the logs, with a regression test using synthetic sensitive values |
+| `scale-out-to-three-replicas` | An existing service made safe for three replicas and millions of rows with PostgreSQL alone: claimed job, leased relay, isolated poison event, bounded queries, retention |
+| `external-api-client-layout` | A new service that calls a provider: the client in `pkg/`, a thin adapter, errors classified, tests in `test/` folders |
 | `technology-from-platform` | Technology chosen from the requirements and what the platform runs (MySQL, not the examples' PostgreSQL), with Redis not trusted for a one-time guarantee |
 
 With Claude Code 2.1.269 or newer, from this folder:
@@ -381,7 +407,7 @@ With Claude Code 2.1.269 or newer, from this folder:
 claude plugin eval . --allow-tools Write,Edit,Bash --scaffold
 ```
 
-It runs every case with and without the skill and writes a report under `evals/results/`. These are real, billed model runs, and the build cases are long: they write a whole service, and take up to 120 turns. Their tags (`design`, `build`, `change`, `review`, `docs`, `naming`, `adapters`, `technology`, `patterns`, `simplicity`) let you pick the cheap ones first; the design cases write no code. To check that the cases load without running any model:
+It runs every case with and without the skill and writes a report under `evals/results/`. These are real, billed model runs, and the build cases are long: they write a whole service, and take up to 120 turns. Their tags (`design`, `build`, `change`, `review`, `docs`, `naming`, `adapters`, `technology`, `patterns`, `simplicity`, `scaling`, `layout`) let you pick the cheap ones first; the design cases write no code. To check that the cases load without running any model:
 
 ```bash
 claude plugin eval . --case design-ticket-scanning --runs 1 --ablation none --no-publish --max-cost-usd 0

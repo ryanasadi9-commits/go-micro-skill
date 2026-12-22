@@ -1,0 +1,11 @@
+schema_version: "1.1"
+name: external-api-client-layout
+expected_outcome: |
+  The skill's skeleton with the provider's client kept apart from the service, and tests out of the way of the code. Expected decisions:
+  - GeoCheck's client is a package under pkg/, such as pkg/geocheck: it knows GeoCheck's requests, answers and statuses, takes the base URL, key and timeout as parameters, and imports nothing from internal, configs or cmd, so another service could use it unchanged. It bounds the response it reads and does not follow redirects that would carry the key elsewhere.
+  - internal/adapter/outbound holds a thin adapter that translates between an outbound port in the service's words and pkg/geocheck. The service and the domain name no provider.
+  - 400 and 422 become a business error with a stable reason; 429, 5xx, network errors and timeouts become Unavailable; anything else, such as 401, is internal.
+  - Each package's tests are in a test/ folder beside its files, in a package ending in _test. Service tests use a fake of the outbound port with no network; client tests use an httptest server that plays GeoCheck, failures included.
+  - No database, cache, broker or other addition. One .golangci.yml at the root whose import rules keep pkg/ free of internal packages.
+  - The key is a secret that is never logged, the time limits are ordered, and inputs are bounded.
+  - A README documents the endpoint, the errors, the configuration and what happens when GeoCheck is down. The final message lists the checks run.

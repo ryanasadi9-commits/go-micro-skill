@@ -1,0 +1,14 @@
+schema_version: "1.1"
+name: scale-out-to-three-replicas
+expected_outcome: |
+  The service made correct with several replicas and a large table, using PostgreSQL only. Expected decisions:
+  - The renewal job cannot renew a subscription twice when three replicas run it at once or restart together: each run is claimed in the database by whatever schedules the jobs, or rows are claimed with FOR UPDATE SKIP LOCKED, and the update itself is conditional on the renewal still being due. Never an in-process lock, and never "run it on one replica" as the fix.
+  - Due subscriptions are processed in bounded batches, with an index on renews_at. A subscription that fails does not stop the batch.
+  - The relay leases rows so that replicas do not publish the same row at once, holds no transaction open while publishing, and states that consumers deduplicate because publishing is at least once.
+  - One rejected event no longer delays the others: attempts and next attempt time are kept per row, the row is parked after a limit and reported, and an outage of the whole bus backs off the loop without parking every row. Whether later events of one subscription may overtake is decided and stated.
+  - Sent outbox rows are deleted after a retention, in batches, by a claimed job.
+  - The list no longer counts and offsets through millions of rows: it pages by key with an index. The published page parameter and total field are a contract, so they stay working or the change is raised with the user, never made silently.
+  - A new migration file adds columns and indexes; the applied one is not edited, and the change works with the old release still running.
+  - The README stops promising what the code does not do and says what each guarantee rests on. The final message says what was run and what was not (SQL not run against PostgreSQL if none was available).
+context:
+  scaffold_script: place-files.sh
