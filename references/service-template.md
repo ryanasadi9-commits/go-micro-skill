@@ -54,15 +54,10 @@ func run() error {
 
 ```go
 type App struct {
-	servers []server
-	closers []func() // released in reverse order once every server stopped
+	components []component
+	closers    []func() // released in reverse order once every component stopped
 }
-
-// server runs until ctx ends, then drains and returns.
-type server interface {
-	Run(ctx context.Context) error
-}
-
+// ...
 // New releases what it already opened when a step fails. ctx bounds startup and
 // the lifetime of background work such as key refresh.
 func New(ctx context.Context) (_ *App, err error) {
@@ -77,32 +72,33 @@ func New(ctx context.Context) (_ *App, err error) {
 		}
 	}()
 
-	pool, err := postgres.NewPool(ctx, cfg.DB)
+	pool, err := pgdb.NewPool(ctx, cfg.DB)
 	if err != nil {
 		return nil, err
 	}
 	a.closers = append(a.closers, pool.Close)
-	// ...
+// ...
 	orders := service.NewOrderService(postgres.NewOrderRepository(pool), service.NewID)
 	// This example exposes both transports. Wire only the ones your service has.
-	a.servers = []server{
+	a.components = []component{
 		grpcapi.NewServer(cfg.GRPC, cfg.Shutdown, verifier, orders),
 		httpapi.NewServer(cfg.HTTP, cfg.Shutdown, verifier, orders),
+		jobs.NewScheduler(jobs.NewPostgresClaimer(pool), deleteOldKeys(pool, cfg.Retention)),
 	}
 	return a, nil
 }
-
-// Run runs every server until ctx ends or one fails, waits for all of them
+// ...
+// Run runs every component until ctx ends or one fails, waits for all of them
 // to drain, then releases the dependencies. It returns the first failure.
 func (a *App) Run(ctx context.Context) error {
 	defer a.release()
 	g, ctx := errgroup.WithContext(ctx)
-	for _, s := range a.servers {
-		g.Go(func() error { return s.Run(ctx) })
+	for _, c := range a.components {
+		g.Go(func() error { return c.Run(ctx) })
 	}
 	return g.Wait()
 }
-
+// ...
 func (a *App) release() {
 	for _, c := range slices.Backward(a.closers) {
 		c()
@@ -110,25 +106,28 @@ func (a *App) release() {
 }
 ```
 
-- `application` is the only package that knows every concrete type. It defines the small `server` interface it needs, and nothing outside it implements a lifecycle framework.
+- `application` is the only package that knows every concrete type. It defines the small `component` interface it needs, and nothing outside it implements a lifecycle framework.
 - Register a closer as soon as a resource opens. If a later step fails, the deferred `release` closes everything already opened, in reverse order.
-- `Run` returns only after every server has drained, so no request runs against a closed pool.
-- Check required dependencies before serving. `postgres.NewPool` checks that the database answers with its limits in force. `newVerifier` fails startup when the token signing keys cannot be loaded:
+- `Run` returns only after every component has drained, so no request or job runs against a closed pool.
+- Periodic work goes through the scheduler, which lets one replica claim each run ([scaling](scaling.md#jobs-and-schedulers)); never start a ticker of your own in `application` or in a service.
+- Check required dependencies before serving. `pgdb.NewPool` checks that the database answers with its limits in force. `auth.NewJWKSVerifier` fails startup when the token signing keys cannot be loaded:
 
-`example/orders/internal/application/app.go`
+`example/orders/pkg/auth/jwt.go`
 
 ```go
-func newVerifier(ctx context.Context, cfg configs.Auth) (*auth.JWTVerifier, error) {
-	// By default keyfunc starts even when the first key fetch fails, and every
-	// request would then fail as unauthenticated. Fail startup instead.
+// NewJWKSVerifier verifies with the signing keys of the issuer's JWKS, which it
+// refreshes in the background until ctx ends. It fails if the keys cannot be
+// loaded now: keyfunc by default starts anyway, and every request would then
+// fail as unauthenticated.
+func NewJWKSVerifier(ctx context.Context, issuer, audience, jwksURL string) (*JWTVerifier, error) {
 	failFast := false
-	keys, err := keyfunc.NewDefaultOverrideCtx(ctx, []string{cfg.JWKSURL}, keyfunc.Override{
+	keys, err := keyfunc.NewDefaultOverrideCtx(ctx, []string{jwksURL}, keyfunc.Override{
 		NoErrorReturnFirstHTTPReq: &failFast,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("load token signing keys: %w", err)
 	}
-	return auth.NewJWTVerifier(cfg.Issuer, cfg.Audience, keys.Keyfunc), nil
+	return NewJWTVerifier(issuer, audience, keys.Keyfunc), nil
 }
 ```
 
@@ -136,26 +135,29 @@ The verifier is the deployment-specific part. Replace it if your platform proves
 
 ## Configuration
 
+A `pkg/` or shared package declares the settings it needs as a struct with `env` tags, and the service's `Config` is made of them. Defaults and the rules between settings stay in the service:
+
 `example/orders/configs/config.go`
 
 ```go
-type DB struct {
-	URL              config.Secret `env:"DB_URL"` // holds the password: never log it
-	MaxConns         int32         `env:"DB_MAX_CONNS"`
-	ConnectTimeout   time.Duration `env:"DB_CONNECT_TIMEOUT"`
-	StatementTimeout time.Duration `env:"DB_STATEMENT_TIMEOUT"`
-	LockTimeout      time.Duration `env:"DB_LOCK_TIMEOUT"`
-	IdleInTxTimeout  time.Duration `env:"DB_IDLE_IN_TX_TIMEOUT"`
+type Config struct {
+	Auth      Auth
+	DB        pgdb.Options
+	GRPC      grpcserver.Config
+	HTTP      HTTP
+	Shutdown  config.Shutdown
+	Retention Retention
 }
 // ...
-// Shutdown budgets. DrainDelay + Timeout must fit inside the platform's
-// termination grace period (Kubernetes: terminationGracePeriodSeconds,
-// 30s by default), or the process is killed mid-drain.
-type Shutdown struct {
-	DrainDelay time.Duration `env:"SHUTDOWN_DRAIN_DELAY"`
-	Timeout    time.Duration `env:"SHUTDOWN_TIMEOUT"`
+// Retention bounds how long a table's rows are kept, so no table grows without
+// limit.
+type Retention struct {
+	// IdempotencyKeys is how long a retry finds its first result: longer than
+	// any client retries, because a later retry runs as a new request.
+	IdempotencyKeys time.Duration `env:"IDEMPOTENCY_RETENTION"`
+	CleanupEvery    time.Duration `env:"CLEANUP_INTERVAL"`
 }
-
+// ...
 // Load returns errors that name settings, never their values.
 func Load() (Config, error) {
 	var c Config
@@ -165,37 +167,41 @@ func Load() (Config, error) {
 	setDefault(&c.DB.ConnectTimeout, 5*time.Second)
 	setDefault(&c.DB.StatementTimeout, 5*time.Second)
 	setDefault(&c.DB.LockTimeout, 2*time.Second)
-	// ...
+// ...
 	if err := c.validate(); err != nil {
 		return Config{}, fmt.Errorf("invalid config: %w", err)
 	}
 	return c, nil
 }
 // ...
+type checks []error
+// ...
+func (c *checks) require(ok bool, msg string) { //nolint:revive // ok is the rule that failed, not a mode switch
+// ...
 func (c Config) validate() error {
-	var problems []error
-	check := func(ok bool, msg string) {
-		if !ok {
-			problems = append(problems, errors.New(msg))
-		}
-	}
-	// ...
-	// PostgreSQL takes whole milliseconds and treats 0 as "no limit", so
-	// compare the values it will actually receive.
-	check(c.DB.LockTimeout.Milliseconds() >= 1, "DB_LOCK_TIMEOUT must be at least 1ms")
-	check(c.DB.IdleInTxTimeout.Milliseconds() >= 1, "DB_IDLE_IN_TX_TIMEOUT must be at least 1ms")
-	check(c.DB.LockTimeout.Milliseconds() < c.DB.StatementTimeout.Milliseconds(),
-		"DB_LOCK_TIMEOUT must be shorter than DB_STATEMENT_TIMEOUT")
-	check(c.DB.StatementTimeout < c.GRPC.CallTimeout && c.DB.StatementTimeout < c.HTTP.RequestTimeout,
-		"DB_STATEMENT_TIMEOUT must be shorter than GRPC_CALL_TIMEOUT and HTTP_REQUEST_TIMEOUT")
-	// ...
+	var problems checks
+	problems.require(c.Auth.Issuer != "" && c.Auth.Audience != "" && c.Auth.JWKSURL != "",
+		"AUTH_ISSUER, AUTH_AUDIENCE and AUTH_JWKS_URL are required")
+	c.validateDB(&problems)
+	c.validateServers(&problems)
+	problems.require(c.Retention.IdempotencyKeys > 0 && c.Retention.CleanupEvery > 0,
+		"IDEMPOTENCY_RETENTION and CLEANUP_INTERVAL must be positive")
 	return errors.Join(problems...)
 }
+// ...
+	// PostgreSQL takes whole milliseconds and treats 0 as "no limit", so
+	// compare the values it will actually receive.
+	problems.require(c.DB.LockTimeout.Milliseconds() >= 1, "DB_LOCK_TIMEOUT must be at least 1ms")
+	problems.require(c.DB.IdleInTxTimeout.Milliseconds() >= 1, "DB_IDLE_IN_TX_TIMEOUT must be at least 1ms")
+	problems.require(c.DB.LockTimeout.Milliseconds() < c.DB.StatementTimeout.Milliseconds(),
+		"DB_LOCK_TIMEOUT must be shorter than DB_STATEMENT_TIMEOUT")
+	problems.require(c.DB.StatementTimeout < c.GRPC.CallTimeout && c.DB.StatementTimeout < c.HTTP.RequestTimeout,
+		"DB_STATEMENT_TIMEOUT must be shorter than GRPC_CALL_TIMEOUT and HTTP_REQUEST_TIMEOUT")
 ```
 
 - Load configuration once, at startup, and pass each section by value to the constructor that needs it. No globals, and no environment reads anywhere else.
 - Services never see configuration. Pass them the values they need.
-- Load only what the active capabilities need. Required values fail startup. `Load` sets the defaults, and `validate` reports every problem at once.
+- Load only what the active capabilities need. Required values fail startup. `Load` sets the defaults, and `validate` reports every problem at once, in one method per area so that it stays readable.
 - Compare limits as their consumer receives them. PostgreSQL takes whole milliseconds, so `1500µs` becomes `1`.
 - Hold credentials, and connection strings that contain them, in `config.Secret` ([shared-modules](shared-modules.md)).
 
@@ -246,22 +252,25 @@ type OrderService struct {
 	repo  repository.OrderRepository
 	newID func() string
 }
-
+// ...
 // NewOrderService needs newID to return a new unique ID on every call: NewID in
 // production, a fixed sequence in tests.
 func NewOrderService(repo repository.OrderRepository, newID func() string) *OrderService {
 	return &OrderService{repo: repo, newID: newID}
 }
-
+// ...
 // NewID returns a random 26-character ID (130 bits). An unguessable ID is
 // not an access check: every lookup still scopes by tenant and owner.
 func NewID() string { return rand.Text() }
-
+// ...
 // PlaceOrder checks only what every release accepts before the key is claimed:
 // the caller and the key. The business rules run in create, after the claim, so
 // a retry of a request that succeeded gets the recorded outcome even if a later
 // release has tightened the rules.
-func (s *OrderService) PlaceOrder(ctx context.Context, cmd commands.PlaceOrderCommand) (commands.PlaceOrderResult, error) {
+func (s *OrderService) PlaceOrder(
+	ctx context.Context,
+	cmd commands.PlaceOrderCommand,
+) (commands.PlaceOrderResult, error) {
 	if err := checkIdentity(cmd.TenantID, cmd.CustomerID); err != nil {
 		return commands.PlaceOrderResult{}, err
 	}
@@ -269,7 +278,11 @@ func (s *OrderService) PlaceOrder(ctx context.Context, cmd commands.PlaceOrderCo
 		return commands.PlaceOrderResult{}, err
 	}
 	out, err := s.repo.PlaceOrder(ctx, cmd.TenantID, placeOrderKey(cmd), func() (*domain.Order, error) {
-		return domain.NewOrder(s.newID(), domain.Owner{TenantID: cmd.TenantID, CustomerID: cmd.CustomerID}, toDomainItems(cmd.Items))
+		return domain.NewOrder(
+			s.newID(),
+			domain.Owner{TenantID: cmd.TenantID, CustomerID: cmd.CustomerID},
+			toDomainItems(cmd.Items),
+		)
 	})
 	if err != nil {
 		return commands.PlaceOrderResult{}, err
@@ -487,12 +500,22 @@ var (
 type OrderRepository interface {
 	// PlaceOrder claims key in tenantID's scope, then calls create and
 	// inserts the order it returns. It returns create's error unchanged.
-	PlaceOrder(ctx context.Context, tenantID string, key IdempotencyKey, create func() (*domain.Order, error)) (OrderOutcome, error)
+	PlaceOrder(
+		ctx context.Context,
+		tenantID string,
+		key IdempotencyKey,
+		create func() (*domain.Order, error),
+	) (OrderOutcome, error)
 
 	// UpdateOrder locks the order, applies update and saves the result under
 	// key. It fails with domain.ErrOrderNotFound if the order is absent or
 	// belongs to someone else, and returns update's error unchanged.
-	UpdateOrder(ctx context.Context, key IdempotencyKey, ref OrderRef, update func(*domain.Order) error) (OrderOutcome, error)
+	UpdateOrder(
+		ctx context.Context,
+		key IdempotencyKey,
+		ref OrderRef,
+		update func(*domain.Order) error,
+	) (OrderOutcome, error)
 
 	// GetOrder returns the order, or domain.ErrOrderNotFound if it is absent
 	// or belongs to someone else.
@@ -508,4 +531,4 @@ type OrderRepository interface {
 
 ## Documentation
 
-A new service starts with its documentation, written as the code is: a README, the contracts in `api/` (or in `contracts` for protobuf), and the pages under `docs/` that it needs. `example/orders` has the full set, `example/notifications` the set of a consumer, and `example/thumbnails` one README. [documentation](documentation.md) says what each page holds and how drift tests keep it true; the tests sit next to the code they compare, such as `httpapi/openapi_test.go` beside the route table.
+A new service starts with its documentation, written as the code is: a README, the contracts in `api/` (or in `contracts` for protobuf), and the pages under `docs/` that it needs. `example/orders` has the full set, `example/notifications` the set of a consumer, and `example/thumbnails` one README. [documentation](documentation.md) says what each page holds and how drift tests keep it true; the tests sit next to the code they compare, in the package's `test/` folder, such as `httpapi/test/openapi_test.go` for the route table.

@@ -1,15 +1,18 @@
 # Maintainable changes
 
-Read this when you write or review a change, add an implementation of a port, consider a helper or an abstraction, or write the page that tells the next teammate how the service is extended. It covers the shape of code, where each rule lives, when an abstraction earns its place, contract suites, small reviewable changes, a worked change and recorded decisions. `// ...` marks omitted lines.
+Read this when you write or review a change, add an implementation of a port, consider a helper or an abstraction, or write the page that tells the next teammate how the service is extended. It covers the shape of code, where each rule lives, what goes in `pkg/` and in a shared module, when an abstraction earns its place, contract suites, small reviewable changes, a worked change and recorded decisions. `// ...` marks omitted lines.
 
-Contents: [a clear success path](#a-clear-success-path) · [one place per rule](#one-place-per-rule) · [abstractions earn their place](#abstractions-earn-their-place) · [ports and contract suites](#ports-and-contract-suites) · [test behavior](#test-behavior) · [small, reviewable changes](#small-reviewable-changes) · [show where the next change goes](#show-where-the-next-change-goes) · [record decisions](#record-decisions)
+Contents: [a clear success path](#a-clear-success-path) · [one place per rule](#one-place-per-rule) · [shared code](#shared-code-pkg-and-common) · [abstractions earn their place](#abstractions-earn-their-place) · [ports and contract suites](#ports-and-contract-suites) · [test behavior](#test-behavior) · [small, reviewable changes](#small-reviewable-changes) · [show where the next change goes](#show-where-the-next-change-goes) · [record decisions](#record-decisions)
 
 ## A clear success path
 
 `example/orders/internal/service/order.go`
 
 ```go
-func (s *OrderService) CancelOrder(ctx context.Context, cmd commands.CancelOrderCommand) (commands.CancelOrderResult, error) {
+func (s *OrderService) CancelOrder(
+	ctx context.Context,
+	cmd commands.CancelOrderCommand,
+) (commands.CancelOrderResult, error) {
 	if err := checkIdentity(cmd.TenantID, cmd.CustomerID); err != nil {
 		return commands.CancelOrderResult{}, err
 	}
@@ -46,6 +49,25 @@ func (s *OrderService) CancelOrder(ctx context.Context, cmd commands.CancelOrder
 - Services orchestrate, adapters translate, `application` wires. A business rule found in an adapter, or a status code found in a service, is in the wrong place.
 - Dependencies are explicit: constructor parameters, no package-level state, no service locator. Reading the constructor tells you everything a type can reach.
 - Ports are small and in domain terms. A port has the methods the service calls, with the guarantees it relies on, and no technology words: no transactions, rows, buckets or HTTP statuses.
+- A name that several places must agree on, such as a permission, a subject, a header or a reason, is declared once and referred to. Where a second copy is forced, such as a contract file or a gateway's configuration, a test compares them.
+
+## Shared code: pkg and common
+
+A service's code is either about this service or it is not.
+
+| Code | Goes in | Test for it |
+|---|---|---|
+| A business rule, a use case, a port, a mapping to this service's words | `internal/` | It would make no sense in another service. |
+| A client for another system's API, a consumer or server loop, a store helper, a job scheduler, an image or file routine | `pkg/<capability>/`, beside `cmd` and `internal` | It would work unchanged in another service. It takes what it needs as parameters and imports nothing from `internal`, `configs` or `cmd`. |
+| Code that two or more services use | the shared `common` module | It has moved there from a `pkg/`, because a second service needed it. |
+
+- `pkg/` packages are named for what they do (`mailapi`, `jetconsumer`, `pgdb`, `idempotency`). `pkg/utils`, `pkg/helpers` and `pkg/common` say nothing and collect everything.
+- The adapter stays in `internal/adapter/` and is thin: it translates between the port's words and the `pkg/` package's.
+- `domain` and `service` import a `pkg/` package only if it does no I/O, such as an image resize, and the lint configuration lists it by name.
+- **Copying is the signal to share.** The second service that needs a server, a panic handler or a lint file moves it to `common`; do not paste it. Before that, leave it in the first service: a shared module built ahead of a second user guesses wrong.
+- **A shared module stays smaller than what it serves.** It is a set of small packages, each opt-in, with no call that sets up everything, and no dependency that a service is forced to run. When it grows larger than the services, or every change to it must be released to all of them at once, split it or move code back.
+- A shared table is owned by the package that reads and writes it: its migration lives beside that code, or one test compares each service's copy with it.
+- Delete exported code that nothing calls.
 
 ## Abstractions earn their place
 
@@ -73,6 +95,8 @@ When more than one implementation serves a port, such as a real adapter and an i
 - Touch only what the change needs. No renames, reformatting, dependency upgrades or refactors of code the change does not use. Mention what you noticed instead, so it can be its own change.
 - Make the change complete in itself: the code, its tests, the contracts and the docs pages that describe the behavior it changes ([documentation](documentation.md#update-with-the-change)). A changed limit, for example, changes the constant, the contract's bound, the limits table and any example that shows it.
 - Keep published names. A clearer word changes the glossary and the code inside the service, not the wire ([domain-language](domain-language.md#vendor-and-legacy-names)).
+- One commit holds one change that a reviewer can read in one sitting, with its tests. A service built in a handful of enormous commits cannot be reviewed, bisected or explained later.
+- A sentence in the docs that promises a behavior names the test that proves it, such as `TestAJobRunsOncePerPeriodAcrossReplicas`. `doccheck.TestNames` fails when that test is gone ([documentation](documentation.md#write-what-is-true)).
 - Report the checks you ran and their results, and the ones you did not run and why.
 
 ## Show where the next change goes

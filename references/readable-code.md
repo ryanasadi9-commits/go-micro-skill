@@ -21,6 +21,7 @@ Name things for the reader at the call site. That reader sees a name, its argume
 | Use one verb per kind of check, the same way everywhere | `Valid…` and `Is…` return a bool, `Check…` returns an error, `Parse…` returns a value and an error | `Check()` that returns a bool in one type and an error in the next |
 | Name a constant or a value whose meaning is not visible | `MaxItems`, `pageTokenChars = 22`, `retryAfter := backoff(attempt)` | `50`, `[:22]`, an expression repeated in three places |
 
+- **Use the words the field already uses.** A limit is a `limit` or a `quota`, a wait is a `timeout`, a failure is an `error`, a permission check is a `check`. A private metaphor (`room` for quota, `door` for an endpoint, `patience` for a timeout, `refusal` for an error) has to be learned before the code can be read, and it spreads. Coin a word only for a concept the business has, and put it in the glossary. Shared packages need a glossary too once they have words of their own.
 - A name that needs "and" (`validateAndSave`) is two functions, or one function with a name for the whole (`placeOrder`).
 - Avoid verbs that hide the effect: `Process`, `Handle`, `Manage`, `Do`, `Execute`, or `Update` for a specific transition ([domain-language](domain-language.md#operation-names)).
 - Rename when the meaning changes. A name that was right for the first version and is wrong now costs every later reader.
@@ -53,6 +54,10 @@ Hand-written code follows Go's conventions inside the skill's own names for laye
 - Prefer a type to an explanation. `time.Duration` instead of `timeoutSecs int`, an enum type instead of a string whose values a comment lists, and `OrderRef` instead of three strings all say in the code what a comment would say beside it.
 - Extract a function when its name explains a concept, such as `cancelOrderKey`. Inline one whose name says less than its body, and do not split a function only to shorten it.
 - Keep a use case's steps in one function you can read top to bottom. Helpers live next to their only caller.
+- **Wiring is flat.** Build each dependency on its own line and name it. `with(serve(app(cfg), x), y)` hides what exists and in what order; a list of components does not.
+- **At most one closure inside a function.** A second level means the inner one is a method or a function with a name.
+- **One retry rule per loop.** A loop that waits one way for this error, another for that one and a third after a while is several functions that no one can hold together.
+- Lines stay under 120 characters (lll). A line that needs more is doing several things: name the parts.
 
 ## Comments
 
@@ -152,4 +157,5 @@ binding := digest(parts...)[:pageTokenBindingChars]
 2. Each remaining comment says why, a guarantee or a hazard. Delete the ones that restate the code, label steps or narrate history.
 3. No boolean flag parameters, no more than five parameters, no run of same-typed parameters that a caller could swap, no unnamed magic numbers.
 4. Short names live in short scopes, each name means one thing in its file, and conventional names keep their convention.
-5. `golangci-lint run` passes, with the readability rules of [testing](testing.md#lint-configuration).
+5. `golangci-lint run` passes, with the readability rules of [testing](testing.md#lint-configuration): line length, nesting and complexity included.
+6. The words are the field's words. A newcomer should not need a translation list.

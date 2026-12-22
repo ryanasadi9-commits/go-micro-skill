@@ -48,6 +48,7 @@ Contents: [the pages](#the-pages) · [what each page holds](#what-each-page-hold
 - Document implemented behavior. Before writing a sentence about what the service does, find the code that does it. What you cannot find in the code is not a fact about the service.
 - Label everything else, with these words in bold so a reader can search for them: **Assumption:** what the service relies on outside the repository, such as TLS terminated by the platform; **Limitation:** a known gap, such as no metrics; **Proposed:** an improvement that is not built.
 - Never invent endpoints, infrastructure such as manifests or dashboards that do not exist, operational guarantees such as an availability target nobody set, secrets or their values, or test results. Secrets appear by name, as the configuration code reads them.
+- **A guarantee names its proof.** "Exactly one replica runs this job" or "a failing event does not block the others" is followed by the test that shows it, as a code span (`TestAFailingMessageDoesNotBlockTheOthers`). A test checks that each named test exists, and a reviewer checks that it proves the sentence. A guarantee without a test is an **Assumption** or a **Limitation**. Comparing names alone lets a false sentence pass.
 - Quote numbers from the code: limits, defaults, timeouts and retry schedules come from the constants and the configuration, and a test compares them. Compute derived numbers, such as the longest retry span, from the code's values.
 - Make examples real: a test sends each request to the service and compares the response, or the example is labeled as illustrative. Use placeholders such as `<PNG 640x480>` for bodies a page cannot show, and let the test generate and check them.
 - Write for the reader of each page: a caller, an operator or a maintainer. Prefer short sentences, tables for facts that repeat, and the glossary's terms only.
@@ -56,7 +57,7 @@ Contents: [the pages](#the-pages) · [what each page holds](#what-each-page-hold
 
 A drift test reads a fact from a page or a contract and compares it with the code that the fact describes, in both directions: everything the code has is documented, and everything documented exists. It sits next to that code, so the failure points at the change that caused it, and it says which page to update. `common/doccheck` reads the Markdown and YAML for these tests ([shared-modules](shared-modules.md#commondoccheck)).
 
-`example/orders/internal/application/docs_test.go`
+`example/orders/internal/application/test/docs_test.go`
 
 ```go
 func TestReasonsAreDocumented(t *testing.T) {
@@ -71,7 +72,7 @@ func TestReasonsAreDocumented(t *testing.T) {
 	compareReasons(t, "docs/api.md", "Errors", visible)
 	compareReasons(t, "docs/operations.md", "Internal reasons", internal)
 }
-
+// ...
 func compareReasons(t *testing.T, page, section string, want map[string]bool) {
 	t.Helper()
 	documented := map[string]bool{}
@@ -95,22 +96,22 @@ The examples check each kind of fact once. Paths are under `example/`.
 
 | Fact | Documented in | Compared with | Test |
 |---|---|---|---|
-| Routes, methods, permissions | `api/openapi.yaml` | the route table and its policies | `orders/.../httpapi/openapi_test.go`: `TestRoutesMatchTheOpenAPIContract` |
+| Routes, methods, permissions | `api/openapi.yaml` | the route table and its policies | `orders/.../httpapi/test/openapi_test.go`: `TestRoutesMatchTheOpenAPIContract` |
 | Each operation invokes the use case it is bound to | the use-case table in `docs/domain.md` | a call to every registered route and RPC with a recording fake, and the use case that ran (`doccheck.UseCaseOf`) | `TestRoutesInvokeTheirUseCases`, `TestRPCsInvokeTheirUseCases` |
 | JSON fields | OpenAPI schemas | the response types, by reflection | `TestJSONTypesMatchTheSchemas` |
-| RPCs and their permissions | the RPC guide in `docs/api.md` | the generated service descriptor and the policy table | `orders/.../grpcapi/rpcguide_test.go` |
+| RPCs and their permissions | the RPC guide in `docs/api.md` | the generated service descriptor and the policy table | `orders/.../grpcapi/test/rpcguide_test.go` |
 | Proto fields and enum values | the RPC guide's field table and the statuses table in `docs/api.md` | the field names of every message an RPC takes or returns, and the enum's values | `TestRPCGuideDescribesEveryField`, `TestOrderStatusesTableMatchesTheContract` |
 | Error reasons and their statuses | the reasons tables | every `errs.New` in the module, and the error mapping | `TestReasonsAreDocumented`, `TestReasonsTableMatchesTheStatusCodes` |
 | Limits | the limits table, the contract's bounds and the glossary rows that name a limit's constant | the domain's constants | `TestLimitsAreDocumented`, `TestGlossaryMatchesTheCode` |
-| Configuration | the configuration table | the `env` tags, defaults and required checks | `orders/configs/config_test.go`: `TestConfigurationTableMatchesTheCode` |
-| Event fields, headers, subjects, dead-letter reasons | `api/asyncapi.yaml`, `docs/events.md` | the event type, the consumer and the default subjects | `notifications/.../consumer/asyncapi_test.go`, `notifications/configs/docs_test.go` |
-| A provider's answers | the table in `docs/operations.md` | the client's classification of each status | `notifications/.../mailclient/docs_test.go` |
+| Configuration | the configuration table | the `env` tags, defaults and required checks | `orders/configs/test/config_test.go`: `TestConfigurationTableMatchesTheCode` |
+| Event fields, headers, subjects, dead-letter reasons | `api/asyncapi.yaml`, `docs/events.md` | the event type, the consumer and the default subjects | `notifications/.../consumer/test/asyncapi_test.go`, `notifications/configs/test/docs_test.go` |
+| A provider's answers | the table in `docs/operations.md` | the client's classification of each status | `notifications/.../mailclient/test/docs_test.go` |
 | A flow per use case, showing that use case | the headings of `docs/flows.md` and their diagrams | the inbound port's methods, with a diagram for each that writes or has another effect; the routes the use-case table binds to the section's use case, and the calls to other services that the code makes for it; the reasons and settings the code has | `TestEveryUseCaseHasAFlow`, `TestFlowsShowTheirOwnUseCase` |
 | Lifecycles | the state diagrams | the domain's transitions or the stored statuses | `TestLifecycleMatchesTheDomain`, `TestDeliveryLifecycleMatchesTheStatuses` |
-| Storage | the data diagram | the migration's tables and columns | `orders/.../postgres/docs_test.go`: `TestDataDiagramMatchesTheSchema` |
+| Storage | the data diagram | the migration's tables and columns | `orders/.../postgres/test/docs_test.go`: `TestDataDiagramMatchesTheSchema` |
 | Examples | the `http` and `json` blocks | the real handler, or the whole service with an embedded broker | `TestDocumentedHTTPExamples`, `TestDocumentedRPCExamples`, `TestDocumentedExamplesRunEndToEnd` |
 | The use-case table | `docs/domain.md` or the README | the inbound port, and the routes and RPCs the contracts declare; at least one entry point per use case | `TestUseCaseTableMatchesTheContracts` |
-| Files the docs name | code spans ending in `.go` | the module's files | `TestNamedGoFilesExist` (`doccheck.GoFiles`) |
+| Files and tests the docs name | code spans ending in `.go`, and code spans naming a `TestXxx` | the module's files and its declared tests | `TestNamedFilesAndTestsExist` (`doccheck.GoFiles`, `doccheck.TestNames`) |
 
 - Parse the structure the page already has: headings, the first table of a section, code spans, fenced blocks, and in a diagram the names the code also has: routes, use-case calls, reasons. Do not add markers to the prose for the tests' sake, and do not compare sentences.
 - Check a fact against what the code does where you can, not against a naming convention: a probe that calls each registered operation proves its binding, where comparing names forbids a legitimate legacy name and still misses a handler that calls the wrong use case.

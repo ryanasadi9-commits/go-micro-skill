@@ -42,16 +42,16 @@ Inbound adapters (transports, consumers, schedulers):
 ## Adding an adapter
 
 1. **Write the port first**: the operation, its atomicity, and what absence and a replay look like. A capability that no port names yet, such as a cache, a blob store, a search index or a lock, gets its own package under `internal/port/outbound/`, named for the capability.
-2. **Create the package** under `internal/adapter/outbound/` or `inbound/`, named for the technology and its role (`natskv`, `mailclient`, `grpcapi`), not for the library it imports.
+2. **Create the package** under `internal/adapter/outbound/` or `inbound/`, named for the technology and its role (`natskv`, `mailclient`, `grpcapi`), not for the library it imports. What would be the same in another service, such as a client for the provider's API or a consumer loop, goes in `pkg/`, and the adapter translates between it and the port (`mailclient` over `pkg/mailapi`, `consumer` over `pkg/jetconsumer`).
 3. **Add its settings** to `configs`, with `env` tags, defaults and validation, including the order of the time limits.
 4. **Wire it in `application`** and register what must be released.
-5. **Extend depguard.** The rules for `domain`, the ports and `service` are strict allow lists, so a new driver cannot reach them. The inbound-adapters rule is a deny list: add the driver of every store or remote service to it, unless an inbound adapter of that same technology uses it, as the consumer in `example/notifications` uses NATS. The example denies its database driver:
+5. **Extend depguard** in the one `.golangci.yml` at the repository root. The rules for `domain`, the ports and `service` are strict allow lists, so a new driver cannot reach them. The inbound-adapters rule is a deny list: add the driver of every store or remote service to it, unless an inbound adapter of that same technology uses it, as the consumer in `example/notifications` uses NATS. The example denies its database driver:
 
-`example/orders/.golangci.yml`
+`example/.golangci.yml`
 
 ```yaml
             - pkg: github.com/jackc/pgx
-              desc: storage code lives in the outbound postgres adapter
+              desc: storage code lives in an outbound adapter
 ```
 
 6. **Test it** with the port's contract suite, if the port has one, and add the cases the technology makes possible, such as its timeouts. A port that gains a second implementation gets a suite then ([testing](testing.md#one-contract-suite-per-port)).

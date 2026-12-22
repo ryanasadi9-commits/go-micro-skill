@@ -3,7 +3,7 @@
 Read this when a service uses or changes code or contracts that other services share. Services share two modules: `common` for technical building blocks and `contracts` for API schemas and generated code. The example's contracts are protobuf; OpenAPI, AsyncAPI, Avro or JSON Schema files live there under the same rules. A service that publishes no contract, such as `example/thumbnails`, does not import `contracts`. `// ...` marks omitted lines.
 
 ```
-github.com/yourorg/common      errs, config, doccheck (tests only)
+github.com/yourorg/common      errs, config, httpserver, panics, doccheck (tests only)
           ▲
           │ imported where needed
           │
@@ -14,7 +14,7 @@ orders    users    billing    notifications    ...
 github.com/yourorg/contracts   proto/ and gen/
 ```
 
-- **common** holds stable technical building blocks. Each service pins a version and gets fixes when it upgrades.
+- **common** holds the technical building blocks that two or more services use. Each service pins a version and gets fixes when it upgrades. Code that one service uses stays in that service's `pkg/` until a second one needs it ([maintainability](maintainability.md#shared-code-pkg-and-common)).
 - **contracts** holds published schemas and the code generated from them. Clients and servers may run different versions, so compatibility is tested.
 - Each service owns its business rules, entities, validation and storage. Similar shapes in two services evolve independently. Extract shared code only when its meaning, ownership and compatibility policy are genuinely shared.
 - There is no shared lifecycle package. Components expose `Run(ctx)`, and each application declares the small interface it needs ([service-template](service-template.md)).
@@ -125,6 +125,12 @@ func (Secret) MarshalText() ([]byte, error) { return []byte(redacted), nil }
 - `LogValue` alone is not enough. It covers a `Secret` logged directly, but not one inside a struct: slog's JSON handler marshals the struct, and its text handler formats it with fmt. The tests cover every fmt verb, JSON, and both slog handlers, directly and nested.
 - Providers other than the environment, such as a secret store, implement `Provider`. The first provider with a value wins.
 
+## common/httpserver and common/panics
+
+Two of the examples serve HTTP, and the server they would each have written is one package: routes from a table, JSON error responses with the `google.rpc` mapping, panic recovery, a deadline per request, readiness and a graceful drain ([http](http.md)). A service passes its routes and, if it has errors of its own, a `Responder`. It is opt-in and small: a service that needs something else writes its own server and keeps the rest.
+
+`panics.Log` logs a recovered panic with its type and stack, and its value only when it is a `runtime.Error`. The HTTP server, the gRPC server and the consumer all call it, so the rule about what a panic may reveal has one place.
+
 ## common/doccheck
 
 `doccheck` reads a service's documentation for the tests that compare it with the code: Markdown sections, headings, tables, code spans and fenced blocks; YAML contracts; HTTP exchanges written as pairs of `http` blocks, which `Replay` sends through a handler; and the error reasons and constants that the module's Go code declares. Its `Errorf` adds the hint every such failure needs: update the documentation and the code together. [documentation](documentation.md#keep-the-docs-true) shows the tests that use it.
@@ -134,7 +140,8 @@ func (Secret) MarshalText() ([]byte, error) { return []byte(redacted), nil }
 ```go
 // Reasons returns every reason that the module's non-test code declares
 // with errs.New, and every classification of package errs, such as
-// errs.ErrUnavailable, that it uses. The kind and the reason of an errs.New
+// errs.ErrUnavailable, that it uses, including those of the packages it
+// imports from locally replaced modules. The kind and the reason of an errs.New
 // call must be written out, as in errs.New(errs.Invalid, "INVALID_SKU", ...):
 // a reason built at run time cannot be checked, so it fails the test.
 func Reasons(t testing.TB) []Reason {

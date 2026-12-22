@@ -32,19 +32,40 @@ The rows pair a type of service with adapters that fit it, not the only ones tha
 
 ## Event-driven consumers and workers
 
+What holds with any number of replicas and any backlog (bounded retries, poison messages, outbox relays, stale events, retention) is in [scaling](scaling.md).
+
 - A consumer is an inbound adapter: it calls a command port and can run without a network server. It implements `Run(ctx)`: stop taking new messages when ctx ends, finish or release the ones in hand, then return.
 - When publication must follow a committed change, write an outbox record in the same atomic unit as the change ([design-patterns](design-patterns.md#distributed-patterns)). The relay may publish more than once, so consumers deduplicate by stable event and consumer identities, committed with the effect.
 - Acknowledge a message only after it has been durably accepted. Define ordering requirements, handling of missing events, bounded retries and a quarantine or dead-letter path. Keep the event's identity on redelivery.
 - Bound concurrency with a fixed worker pool. A panic in a worker is recovered at the top of that worker, logged with its stack and reported. The message is not acknowledged.
-- For replicated jobs, use a scheduler guarantee, an atomic claim or a lease with expiry, and a way to reject stale owners. In PostgreSQL, `FOR UPDATE SKIP LOCKED` selects and claims work in one step; row locks end with the transaction, so record ownership before long work. Other stores claim with a conditional write ([technology-selection](technology-selection.md#guarantees-and-their-mechanisms)). Every scheduled occurrence is safe to run twice.
+- For replicated jobs, use a scheduler guarantee, an atomic claim or a lease with expiry, and a way to reject stale owners. In PostgreSQL, `FOR UPDATE SKIP LOCKED` selects and claims work in one step; row locks end with the transaction, so record ownership before long work. Other stores claim with a conditional write ([technology-selection](technology-selection.md#guarantees-and-their-mechanisms)). Every scheduled occurrence is safe to run twice. Claim the run in the scheduler, not in each job ([scaling](scaling.md#jobs-and-schedulers)).
 
 `example/notifications` is a consumer: it reads notification events from NATS JetStream and sends email through a provider's API. It has no network server, database or protobuf contract.
 
 `example/notifications/internal/service/notification.go`
 
 ```go
+// DeliverNotification claims the delivery, sends, then records the send.
+// Three mechanisms make a repeated event harmless:
+//
+//   - The claim stops two workers from sending at once, and the record stops
+//     every later copy of the event.
+//   - The provider's idempotency key covers what the record cannot: a send
+//     whose outcome is unknown, or one that succeeded just before its record
+//     failed. The retry sends with the same key, and the provider returns the
+//     first result instead of sending again.
+//   - The key covers a repeat only at the same provider and within its
+//     window, so the store keeps the delivery's first send. Outside them the
+//     service does not send: it fails with domain.ErrOutcomeUnknown, and an
+//     operator, who can ask the provider, decides.
 func (s *NotificationService) DeliverNotification(ctx context.Context, cmd commands.DeliverNotificationCommand) error {
-	n := domain.Notification{TenantID: cmd.TenantID, EventID: cmd.EventID, To: cmd.To, Template: cmd.Template, Params: cmd.Params}
+	n := domain.Notification{
+		TenantID: cmd.TenantID,
+		EventID:  cmd.EventID,
+		To:       cmd.To,
+		Template: cmd.Template,
+		Params:   cmd.Params,
+	}
 	if err := n.Check(); err != nil {
 		return err
 	}
@@ -118,7 +139,10 @@ func (s *NotificationService) DeliverNotification(ctx context.Context, cmd comma
 // image, and checks the image's dimensions before it decodes the pixels:
 // each step bounds the cost of the next. Decoding cannot be interrupted, so
 // ctx is checked before it and between the bands of the shrink.
-func (s *ThumbnailService) MakeThumbnail(ctx context.Context, cmd commands.MakeThumbnailCommand) (commands.MakeThumbnailResult, error) {
+func (s *ThumbnailService) MakeThumbnail(
+	ctx context.Context,
+	cmd commands.MakeThumbnailCommand,
+) (commands.MakeThumbnailResult, error) {
 	box, err := domain.NewBox(cmd.Width, cmd.Height)
 	if err != nil {
 		return commands.MakeThumbnailResult{}, err
@@ -130,13 +154,37 @@ func (s *ThumbnailService) MakeThumbnail(ctx context.Context, cmd commands.MakeT
 	defer release()
 
 	data, err := io.ReadAll(cmd.Image)
-	// ...
+	if err != nil {
+		return commands.MakeThumbnailResult{}, fmt.Errorf("read image: %w", err)
+	}
 	cfg, name, err := image.DecodeConfig(bytes.NewReader(data))
-	// ...
+	if err != nil {
+		return commands.MakeThumbnailResult{}, decodeError(err)
+	}
+	format, err := domain.ParseFormat(name)
+	if err != nil {
+		return commands.MakeThumbnailResult{}, err
+	}
 	if err := domain.CheckImageSize(cfg.Width, cfg.Height); err != nil {
 		return commands.MakeThumbnailResult{}, err
 	}
-	// ...
+	if err := ctx.Err(); err != nil {
+		return commands.MakeThumbnailResult{}, err
+	}
+	src, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return commands.MakeThumbnailResult{}, decodeError(err)
+	}
+	w, h := box.Fit(src.Bounds().Dx(), src.Bounds().Dy())
+	thumb, err := imaging.Shrink(ctx, src, w, h)
+	if err != nil {
+		return commands.MakeThumbnailResult{}, err
+	}
+	out, err := encode(thumb, format)
+	if err != nil {
+		return commands.MakeThumbnailResult{}, err
+	}
+	return commands.MakeThumbnailResult{Image: out, ContentType: format.ContentType()}, nil
 }
 ```
 
@@ -149,6 +197,8 @@ func (s *ThumbnailService) MakeThumbnail(ctx context.Context, cmd commands.MakeT
 - For streams, specify the order, delivery, limits, slow-consumer policy and every way a stream ends, with what the client does next, then follow [streaming](streaming.md). Deduplicate effects independently of the connection's lifetime.
 
 ## Batch and scheduled jobs
+
+Every replica starts every job, so the scheduler claims each run for one of them ([scaling](scaling.md#jobs-and-schedulers)).
 
 - A job is a binary in `cmd/<job>/main.go` with the same shape as a server: `application.New`, then a `Run` that returns when the work is done or ctx ends. Its exit status reports the outcome.
 - Give each run a stable identity and process bounded batches. Advance the checkpoint only after the batch's effects are durable, so repeating the last batch after a crash is safe. Report partial failures, and document how to resume.

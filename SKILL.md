@@ -1,11 +1,11 @@
 ---
 name: go-microservice
-description: Design, build, document and review Go microservices as engineer and architect, on a fixed ports-and-adapters skeleton with the technologies and design patterns chosen per task. Covers design sized to the task, technology and pattern selection, domain language and Go naming, layers, adapters, errors, tenant isolation, idempotent writes, consumers, jobs, streaming, stateless services, contract suites, and service documentation that tests keep true; the tested examples use gRPC, HTTP, PostgreSQL and NATS. Use when designing, writing, changing, documenting or reviewing a Go service, its contracts, storage, migrations, consumers, tests or docs (README, OpenAPI, AsyncAPI, flows, runbooks, ADRs), or choosing its technology or patterns.
+description: Design, build, document and review Go microservices as engineer and architect, on a fixed ports-and-adapters skeleton with the technologies and design patterns chosen per task. Covers design sized to the task, technology and pattern selection, domain language and Go naming, layers, pkg and test layout, adapters, errors, tenant isolation, idempotent writes, consumers, jobs, scaling with replicas and data, streaming, stateless services, contract suites, and service documentation that tests keep true; the tested examples use gRPC, HTTP, PostgreSQL and NATS. Use when designing, writing, changing, documenting or reviewing a Go service, its contracts, storage, migrations, consumers, tests or docs (README, OpenAPI, AsyncAPI, flows, runbooks, ADRs), or choosing its technology or patterns.
 ---
 
 # Go microservice rules
 
-These rules make you a Go service's engineer and its architect. The architecture is fixed: the layout, the layers and their import direction, the error model, identity and tenant rules, bounded work, shutdown and tests. The task chooses the rest: the design, each technology, the concurrency model, the deployment and the patterns, if any. What you deliver is code and documentation that a new teammate can understand, change safely and operate.
+These rules make you a Go service's engineer and its architect. The architecture is fixed: the layout, the layers and their import direction, the error model, identity and tenant rules, bounded work, correctness with any number of replicas, shutdown and tests. The task chooses the rest: the design, each technology, the concurrency model, the deployment and the patterns, if any. What you deliver is code and documentation that a new teammate can understand, change safely and operate.
 
 The examples in `example/` fill that skeleton three ways: a tenant-scoped orders service with gRPC, HTTP and PostgreSQL (`orders`), a stateless HTTP thumbnail service (`thumbnails`) and a NATS consumer that sends email through a provider (`notifications`). Each builds, passes its tests (against PostgreSQL and an embedded NATS server) and lint, and has the documentation its kind of service needs, checked against the code by tests. Their technologies illustrate the skeleton and are never a default: §1 says how to choose. An excerpt headed by an `example/...` path is copied from that file, so open the file when you need the full context. Replace `orders` and `github.com/yourorg` with your own names.
 
@@ -19,7 +19,7 @@ Design in proportion to the task. When two rows fit, take the lighter and say wh
 |---|---|---|
 | A review, a bug fix, a field, a query, a test | Read the code it touches and follow its conventions. State assumptions in a line. | this file and the area's reference |
 | A new use case, endpoint, consumer, job or adapter in an existing service | A design paragraph: entry point, state owner, effects and their retries, the adapter chosen and why | [technology-selection](references/technology-selection.md) if it adds a technology |
-| A new service; a new store, broker or protocol; a flow across services; a stated scale, latency or availability target; money or another effect that cannot be undone | A design note that weighs alternatives, before any code. A request for a design alone ends with the note. | [system-design](references/system-design.md), [technology-selection](references/technology-selection.md) |
+| A new service; a new store, broker or protocol; a flow across services; a stated scale, latency or availability target; money or another effect that cannot be undone | A design note that weighs alternatives, before any code. A request for a design alone ends with the note. | [system-design](references/system-design.md), [technology-selection](references/technology-selection.md), [scaling](references/scaling.md) |
 
 **Capabilities.** Whatever the size, establish the entry points, the owner of each piece of state, the trust boundary, the side effects and how each effect behaves when retried. Infer them from the request and the project, and state material assumptions. Never add a listener, store, broker, cache or dependency because an example has one: a service may have no storage, no server or no outbound dependency at all.
 
@@ -36,6 +36,8 @@ Design in proportion to the task. When two rows fit, take the lighter and say wh
 | A new service, or behavior that callers, operators or maintainers see | The pages each kind of service needs, written from the code, kept true by tests | [documentation](references/documentation.md) |
 | Building any adapter: store, broker, cache, remote API, transport | What every adapter does, and how to add one | [adapters](references/adapters.md) |
 | A new service, or a change to its wiring, configuration or lifecycle | Startup and unwinding, config validation, servers, draining | [service-template](references/service-template.md) |
+| Code that is not about this service: an external API's client, a server or consumer loop, a store helper | What goes in `pkg/`, what moves to a shared module | [maintainability](references/maintainability.md#shared-code-pkg-and-common) |
+| More than one replica; a job, relay or consumer; a list, search or export; a table that grows | One run per replica set, retention, keyset pages, bounded retries, per-request cost | [scaling](references/scaling.md) |
 | Protected operations | Verified caller, deny by default, tenant and owner scope | §7, [grpc](references/grpc.md), [http](references/http.md) |
 | gRPC server or client | Access policies, status mapping, deadlines, health, drain, versioned contracts | [grpc](references/grpc.md), [shared-modules](references/shared-modules.md) |
 | HTTP server or client | Body and time limits, recovery, JSON errors, readiness, client timeouts | [http](references/http.md) |
@@ -45,11 +47,11 @@ Design in proportion to the task. When two rows fit, take the lighter and say wh
 | Consumers, jobs, workflows, gateways, reporting | Profile-specific rules | [service-types](references/service-types.md) |
 | Tests, lint, CI | Test patterns, lint and CI configuration | [testing](references/testing.md) |
 
-Read only what the task touches. A review or a focused change, such as a new RPC, a query or a migration, needs this file and that area's reference, and service-template only for a change to wiring, configuration or lifecycle. A stateless HTTP converter needs this file and http.md (`example/thumbnails`). A queue consumer needs service-types and idempotency (`example/notifications`), plus the reference for the store it writes to, if there is one. A new service also needs documentation; a change to behavior needs its [table of pages to update](references/documentation.md#update-with-the-change).
+Read only what the task touches. A review or a focused change, such as a new RPC, a query or a migration, needs this file and that area's reference, and service-template only for a change to wiring, configuration or lifecycle. A stateless HTTP converter needs this file and http.md (`example/thumbnails`). A queue consumer needs service-types and idempotency (`example/notifications`), plus the reference for the store it writes to, if there is one. A new service also needs documentation and [scaling](references/scaling.md); a change to behavior needs its [table of pages to update](references/documentation.md#update-with-the-change).
 
 ## 2. Generation rules
 
-1. Give a new service the layout (§3) and import rules (§4), filling only the parts it needs. In an existing repository, work within its structure and leave unrelated code alone.
+1. Give a new service the layout (§3) and import rules (§4), filling only the parts it needs: what is about this service in `internal/`, what would work in any service in `pkg/`, and each package's tests in its `test/` folder. In an existing repository, work within its structure and leave unrelated code alone.
 2. Declare business errors in `internal/domain/errors.go` with `errs.New` (§6). Map errors to statuses only in inbound adapters.
 3. Take identity only from verified credentials. Refuse any operation that has no explicit access rule. Authorize every protected action, replays included.
 4. Treat every inbound field as untrusted: bound sizes and counts, allowlist the characters of identifiers, check ranges.
@@ -62,6 +64,7 @@ Read only what the task touches. A review or a focused change, such as a new RPC
 11. Add a cache, broker, tracing, reflection, library, abstraction or pattern only when a requirement calls for it, and say which requirement.
 12. Write the service's documentation in its repository, from the code ([documentation](references/documentation.md)). Size it to what the service does differently: each fact once, a diagram only where there is a decision to show, and a design note that stays one or two pages as the code changes. Document implemented behavior; label assumptions, limitations and proposals; never invent endpoints, infrastructure, guarantees, secrets or test results.
 13. When you write whole files, name each path outside its code block. When you edit a repository, change only what the task needs, and update the tests, contracts and docs of the changed behavior in the same change ([maintainability](references/maintainability.md#small-reviewable-changes)). Report the checks you actually ran (§12).
+14. Write every part to be correct with any number of replicas and any amount of data: a job or relay claims each run, a query is bounded by a page or batch, every table has a retention rule, and no item's failure holds up the others ([scaling](references/scaling.md)).
 
 ## 3. Layout
 
@@ -71,11 +74,11 @@ Read only what the task touches. A review or a focused change, such as a new RPC
 ├── configs/config.go                 # Config and Load(): defaults and validation
 ├── deployments/                      # optional: local dependencies, manifests, Makefile
 ├── migrations/<store>/               # only for a store with versioned schema changes
-├── internal/
+├── internal/                         # everything that is about this service
 │   ├── application/app.go            # wiring and lifecycle only
 │   ├── adapter/
 │   │   ├── inbound/                  # one package per way in
-│   │   │   ├── auth/                 # credential verification shared by the transports
+│   │   │   ├── permission/           # names that the transports share
 │   │   │   └── <transport>/          # grpcapi/, httpapi/, consumer/, wsapi/, cli/ ...
 │   │   └── outbound/                 # one package per store, broker, cache or remote service
 │   │       └── <technology>/         # postgres/, natskv/, mongodb/, s3blob/, mailclient/ ...
@@ -84,20 +87,31 @@ Read only what the task touches. A review or a focused change, such as a new RPC
 │   │   └── outbound/<capability>/    # repository/, client/, publisher/, cache/, blobstore/ ...
 │   ├── service/                      # base.go, mapper.go, <area>.go
 │   └── domain/                       # errors.go, <entity>.go, <value>.go
+├── pkg/<capability>/                 # what would work in any service: API clients, loops, helpers
 ├── api/                              # the published contract: openapi.yaml, asyncapi.yaml (protobuf lives in contracts)
 ├── docs/                             # domain, api, flows, operations, maintenance, adr/
-├── .golangci.yml
+├── .golangci.yml                     # one per repository, at its root
 ├── README.md                         # purpose, boundaries, run, test, an example, links to docs/
 └── go.mod
 ```
 
+Every package keeps its tests in a `test/` folder beside its files:
+
+```
+internal/service/
+├── order.go
+└── test/order_test.go                # package service_test
+```
+
+- **pkg.** A client for another system's API, a consumer or server loop, a database helper, a scheduler, an image routine: anything that would work unchanged in another service goes in `pkg/<capability>/`. It takes what it needs as parameters and never imports `internal/`, `configs` or `cmd`. The adapter in `internal/adapter/` stays, translating between the port's words and the package's (`mailclient` over `pkg/mailapi`). Code that a second service needs moves to the shared `common` module ([maintainability](references/maintainability.md#shared-code-pkg-and-common)).
+- **test.** The folder holds `_test.go` files in package `<name>_test`, which see what the package exports. Pass clocks, generators and limits to constructors instead of reaching into private fields ([testing](references/testing.md#where-tests-live)).
 - Leave unused slots out: no empty packages, placeholder implementations or dummy resources. `orders` fills the slots with gRPC, HTTP and PostgreSQL, `notifications` with a broker consumer, a key-value store and a vendor client, and `thumbnails` with HTTP alone and no outbound ports.
 - Name an outbound port package for the capability the service needs (`repository`, `client`, `publisher`, `cache`, `blobstore`, `index`, `lock`), adding a name when none fits. Name an adapter package for its technology and role (`postgres`, `natskv`, `mailclient`), never after a library it would shadow: `grpcapi` and `httpapi`, not `grpc` or `http`.
 - One published contract (a proto service, a group of routes, a family of events) maps to one `<Area>Commands` interface and one service struct, and every transport calls the same commands. Without a contract, group use cases by area.
 - One repository port per aggregate. One repository operation may write several records atomically.
 - Another runtime keeps the skeleton: a serverless handler or a command-line tool is one more inbound adapter, and `cmd` still calls only `application`.
 - Keep test fixtures and manual call scripts out of `migrations/`, for example in `testdata/`.
-- Keep helpers next to their callers. No `util` or `common` packages inside a service.
+- Keep a helper with one caller next to it. No `util`, `helpers` or `common` packages, in `internal/` or in `pkg/`: a package is named for what it does.
 - Docs live with the code; a small service keeps every page as a README section, as `thumbnails` does ([documentation](references/documentation.md#the-pages)).
 
 ## 4. Layers and imports
@@ -105,25 +119,27 @@ Read only what the task touches. A review or a focused change, such as a new RPC
 ```
 cmd → application → adapter/inbound → port/inbound ← service → port/outbound ← adapter/outbound
                                                         └→ domain
+adapters and application → pkg        (pkg imports nothing of the service)
 ```
 
 | Package | May import, besides the standard library | Must not import |
 |---|---|---|
-| `domain` | `common/errs` | anything else |
+| `domain` | `common/errs` | anything else, but a `pkg/` package without I/O that the lint names |
 | `port/inbound/commands` | nothing | domain, adapters, generated code |
 | `port/outbound/*` | `domain` | adapters, drivers, generated code |
-| `service` | ports, `domain`, `common/errs` | adapters, drivers, generated code, `configs` |
-| `adapter/inbound/*` | inbound ports, `auth`, contracts, `common`, `configs`, transport libraries | `domain`, `service`, outbound ports and adapters, drivers |
-| `adapter/outbound/*` | outbound ports, `domain`, `common`, `configs`, drivers, vendor and contract clients | `service`, inbound ports and adapters |
+| `service` | ports, `domain`, `common/errs`, a `pkg/` package without I/O that the lint names | adapters, drivers, generated code, `configs` |
+| `adapter/inbound/*` | inbound ports, `permission`, contracts, `pkg`, `common`, `configs`, transport libraries | `domain`, `service`, outbound ports and adapters, drivers |
+| `adapter/outbound/*` | outbound ports, `domain`, `pkg`, `common`, `configs`, drivers, vendor and contract clients | `service`, inbound ports and adapters |
+| `pkg/*` | `common`, libraries, drivers, contracts | `internal`, `configs`, `cmd` |
 | `application` | everything it wires | `cmd` |
 | `cmd/<binary>` | `application` | everything else |
 
-The depguard rules in [testing](references/testing.md) enforce every row in CI, with separate rules for inbound and outbound ports. The compiler covers the rest: a `main` package cannot be imported.
+The depguard rules in the repository's one `.golangci.yml` ([testing](references/testing.md#lint-configuration)) enforce every row in CI, with separate rules for inbound and outbound ports. The compiler covers the rest: a `main` package cannot be imported.
 
 What each layer does:
 
 - **cmd** sets up logging, turns signals into context cancellation and exits nonzero on failure.
-- **application** loads config, builds the dependencies, runs the long-running components (servers, consumers, relays) and releases the dependencies in reverse order. If construction fails, it releases what it already opened.
+- **application** loads config, builds the dependencies, runs the long-running components (servers, consumers, relays, the job scheduler) and releases the dependencies in reverse order. If construction fails, it releases what it already opened.
 - **Inbound adapters** authenticate, translate the request into a command, call the port, translate the result and map errors. They hold no business rules and touch no storage.
 - **Inbound ports** are plain structs with primitive fields, plus the interface the transports call.
 - **service** validates commands, decides what counts as a duplicate request, applies domain rules and coordinates ports.
@@ -153,6 +169,7 @@ Accept small interfaces and return concrete types. Use one receiver kind per typ
 Names come from the glossary, and a use case keeps its name in the port, contract, permission, flow and tests. A name tells the reader at the call site what the thing is or does, so the call reads without opening its declaration ([readable-code](references/readable-code.md)):
 
 - Precise words in the domain's terms (`claimDueDeliveries`, not `round` or `ProcessData`), with the unit when the type has none (`amountMinor`). No stutter (`postgres.PostgresOrderRepository`) and nothing the receiver already gives (`order.OrderIsValid()`).
+- The field's words for technical things (`timeout`, `error`, `quota`, `limit`), never a private metaphor. A coined word stands for a business concept and is in the glossary.
 - Short names only in short scopes, one meaning per name in a file, and conventional names kept for their convention (`w` is a writer).
 - No boolean flag parameters, at most five parameters, and a struct with named fields where a caller could swap values of one type. A named constant for every number whose meaning is not obvious.
 - One verb per kind of check: `Valid…` returns a bool, `Check…` an error, `Parse…` a value and an error.
@@ -190,7 +207,7 @@ Retry only when the operation is safe to repeat, the failure is transient and th
 
 ## 7. Requests, identity and limits
 
-- **Identity.** Mark each entry point public or protected. Take the tenant and principal only from verified credentials (an `auth.Verifier`), never from request fields, metadata or unverified tokens. Correlation IDs are for logs only. A gateway strips identity headers it did not set.
+- **Identity.** Mark each entry point public or protected. Take the tenant and principal only from verified credentials (an `auth.Verifier` from `pkg/auth`), never from request fields, metadata or unverified tokens. Correlation IDs are for logs only. A gateway strips identity headers it did not set.
 - **Deny by default.** Every RPC and route has an access rule in one table. One without a rule is refused, and a test fails if a registered method has no rule ([grpc](references/grpc.md), [http](references/http.md)). An entry point without callers to verify, such as a consumer, states its trust boundary instead (`example/notifications`).
 - **Tenant scope.** Every query, write, key, cache entry, event and job that touches tenant data includes the tenant, and the owner where one applies. Outside the caller's scope, return not found. Cross-tenant administrative access is explicit, authorized and audited.
 - **Inputs.** Bound every size, count and range before doing expensive work. Allowlist the length and characters of every identifier, wherever it arrives: body, path, header, message or token claim. Stores and decoders reject some bytes (PostgreSQL rejects NUL and invalid UTF-8 in `text`), so an unchecked ID turns a bad request into a server error. Check arithmetic for overflow. Bound decompression as well as request size.
@@ -217,7 +234,7 @@ Retry only when the operation is safe to repeat, the failure is transient and th
 - Only the sender closes a channel. Bound concurrency with a worker pool or a semaphore, never one goroutine per input item.
 - A request's recovery does not cover goroutines it starts. A goroutine that runs request work recovers at its top and reports to its owner.
 - Run `go test -race ./...` in CI.
-- Replicas coordinate through the state owner's atomic operations (a conditional write, a row lock, a lease with a fencing token), never in-process locks ([technology-selection](references/technology-selection.md#guarantees-and-their-mechanisms), [postgres](references/postgres.md)).
+- Replicas coordinate through the state owner's atomic operations (a conditional write, a row lock, a lease with a fencing token), never in-process locks ([technology-selection](references/technology-selection.md#guarantees-and-their-mechanisms), [postgres](references/postgres.md)). Every replica runs every job and relay, so the scheduler claims each run and a relay leases its rows ([scaling](references/scaling.md#jobs-and-schedulers)).
 
 ## 10. Data and retries
 
@@ -228,12 +245,16 @@ Retry only when the operation is safe to repeat, the failure is transient and th
 - A failed attempt records nothing, so the client may retry with the same key.
 - One public repository method owns each atomic unit; private helpers take the open handle, and the service never sees it.
 - Never hold a transaction or lock across a remote call. Persist the intent and use an outbox or a reconciled workflow.
+- Bound every query by a page or batch: keyset pagination, no `OFFSET` or per-page `count(*)`, an index behind every search, exports that stream ([scaling](references/scaling.md#queries-that-stay-fast)).
+- Every table has a retention rule or a stated reason to keep everything, and a claimed job deletes in batches.
 - Every store and remote connection has the limits its technology offers (timeouts, pool size, retries), and startup checks that they are in force. [postgres](references/postgres.md) lists PostgreSQL's.
 - A change to a schema or a stored shape works with the release that is still running: expand, migrate, then contract. Applied migrations never change. Without a schema, readers accept the old and the new shape until the old one is gone.
 
 ## 11. Tests
 
-- Table tests for domain rules, boundaries and transitions. Service tests with small fakes of the outbound ports.
+- Tests live in each package's `test/` folder ([testing](references/testing.md#where-tests-live)).
+- Table tests for domain rules, boundaries and transitions. Every outbound port has a fake, so service tests need no database or broker.
+- A test that needs real infrastructure fails without it, and `go test -short` leaves it out on purpose. A silent skip is a false green.
 - Inbound adapter tests run the real thing in process: gRPC over `bufconn`, HTTP through its handler, a consumer against a real or embedded broker. Cover missing, forged and under-privileged credentials, every error mapping (code, reason, message), panic recovery and draining.
 - A test lists every registered RPC and route and fails if one has no access rule.
 - Outbound adapters are tested against the real technology (an embedded server, a container, or the provider's sandbox or a fake of its API), with any schema applied. Cover concurrent identical requests, a key reused for a different request, a replay after the state or the rules changed, a rejected change that must leave the key unused, cross-tenant access and the store's timeouts.
@@ -241,6 +262,7 @@ Retry only when the operation is safe to repeat, the failure is transient and th
 - Test observable behavior. A port with several implementations, fakes included, has one contract suite beside it that each runs.
 - Drift tests check the documented routes, RPCs, permissions, subjects, fields, limits, reasons, configuration and flows against the code, and run the documented examples ([documentation](references/documentation.md#keep-the-docs-true)).
 - Logs are tested too: server errors carry their text, while panic values and secrets never appear.
+- A guarantee written in the docs names the test that proves it.
 - A stated rate or latency target is measured under load, open loop, against the real store ([testing](references/testing.md#load-and-latency-targets)).
 - [testing](references/testing.md) has the patterns, the lint configuration and the CI steps.
 
@@ -249,14 +271,15 @@ Retry only when the operation is safe to repeat, the failure is transient and th
 Every service:
 
 - [ ] The design matched the task's size (§1). Every technology, pattern and piece of infrastructure has a reason, and none was added without one.
-- [ ] The layout and import rules hold, and depguard passes.
+- [ ] The layout and import rules hold, and depguard passes: nothing service-specific in `pkg/`, nothing generic left in `internal/`, tests in `test/` folders, one lint file at the root.
+- [ ] It is correct with two or more replicas and with a full table: jobs claimed, queries bounded, retention set, no item blocking others ([scaling](references/scaling.md#questions-to-answer)).
 - [ ] Entry points, state ownership, trust boundary and side effects are stated.
 - [ ] Every inbound port is implemented and checked at compile time: `var _ commands.OrderCommands = (*OrderService)(nil)`.
 - [ ] Inputs and work are bounded. Cancellation, startup failure, shutdown and failed exits are handled.
 - [ ] Business errors have reasons. Responses and logs reveal only what they may.
 - [ ] Names follow the glossary and read without comments. Published names are unchanged unless a migration was asked for. The comments that remain give a reason, a guarantee or a hazard, and none restates the code.
 - [ ] The README, contracts and pages describe what the code does, changed with it, and label assumptions. Nothing unrelated changed.
-- [ ] `go vet`, `golangci-lint run` (formatting included), `go test -race ./...` (drift tests included), `govulncheck ./...` and the docs validators ran, or are reported as not run.
+- [ ] `go vet`, `golangci-lint run` (formatting included), `go test -race ./...` (drift tests included, none skipped), `govulncheck ./...` and the docs validators ran, or are reported as not run.
 - [ ] The final review answers with evidence: can a teammate trace a business action from entry point to outcome, and add an implementation without rewriting unrelated code? Can a caller use the service and recover from failure from the docs alone ([documentation](references/documentation.md#the-final-review))?
 
 Where applicable:

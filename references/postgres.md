@@ -18,28 +18,32 @@ Contents: [pool and session limits](#pool-and-session-limits) · [transactions](
 
 ## Pool and session limits
 
-`example/orders/internal/adapter/outbound/postgres/pool.go`
+Opening a pool, running a transaction and classifying driver errors are the same in every PostgreSQL service, so they are in `example/orders/pkg/pgdb`. The adapter in `internal/adapter/outbound/postgres` holds only this service's queries. The snippets below that are not from the example use short names (`inTx`, `classify`) for `pgdb.InTx` and `pgdb.Classify`.
+
+`example/orders/pkg/pgdb/pool.go`
 
 ```go
-func NewPool(ctx context.Context, cfg configs.DB) (*pgxpool.Pool, error) {
-	pcfg, err := pgxpool.ParseConfig(cfg.URL.Reveal())
+// NewPool opens a connection pool and checks that the database answers with
+// the limits in force. A zero MaxConns keeps pgx's default.
+func NewPool(ctx context.Context, o Options) (*pgxpool.Pool, error) {
+	pcfg, err := pgxpool.ParseConfig(o.URL.Reveal())
 	if err != nil {
 		return nil, fmt.Errorf("parse DB_URL: %w", err) // pgx redacts the password
 	}
-	if cfg.MaxConns > 0 {
-		pcfg.MaxConns = cfg.MaxConns
+	if o.MaxConns > 0 {
+		pcfg.MaxConns = o.MaxConns
 	}
-	pcfg.ConnConfig.ConnectTimeout = cfg.ConnectTimeout
+	pcfg.ConnConfig.ConnectTimeout = o.ConnectTimeout
 	params := pcfg.ConnConfig.RuntimeParams
-	params["statement_timeout"] = strconv.FormatInt(cfg.StatementTimeout.Milliseconds(), 10)
-	params["lock_timeout"] = strconv.FormatInt(cfg.LockTimeout.Milliseconds(), 10)
-	params["idle_in_transaction_session_timeout"] = strconv.FormatInt(cfg.IdleInTxTimeout.Milliseconds(), 10)
+	params["statement_timeout"] = strconv.FormatInt(o.StatementTimeout.Milliseconds(), 10)
+	params["lock_timeout"] = strconv.FormatInt(o.LockTimeout.Milliseconds(), 10)
+	params["idle_in_transaction_session_timeout"] = strconv.FormatInt(o.IdleInTxTimeout.Milliseconds(), 10)
 
 	pool, err := pgxpool.NewWithConfig(ctx, pcfg)
 	if err != nil {
 		return nil, fmt.Errorf("create database pool: %w", err)
 	}
-	checkCtx, cancel := context.WithTimeout(ctx, cfg.ConnectTimeout)
+	checkCtx, cancel := context.WithTimeout(ctx, o.ConnectTimeout)
 	defer cancel()
 	var limited bool
 	if err := pool.QueryRow(checkCtx, limitsInForce).Scan(&limited); err != nil {
@@ -48,11 +52,13 @@ func NewPool(ctx context.Context, cfg configs.DB) (*pgxpool.Pool, error) {
 	}
 	if !limited {
 		pool.Close()
-		return nil, errors.New("database session limits are not in force: behind a pooler, set them on the database role")
+		return nil, errors.New(
+			"database session limits are not in force: behind a pooler, set them on the database role",
+		)
 	}
 	return pool, nil
 }
-
+// ...
 // limitsInForce checks the session limits instead of trusting that they
 // were sent: a pooler such as PgBouncer may drop startup parameters.
 const limitsInForce = `
@@ -77,29 +83,29 @@ ALTER ROLE orders_app SET idle_in_transaction_session_timeout = '30s';
 
 ## Transactions
 
-`example/orders/internal/adapter/outbound/postgres/tx.go`
+`example/orders/pkg/pgdb/tx.go`
 
 ```go
-// inTx runs fn in a READ COMMITTED transaction and commits. A transaction
+// InTx runs fn in a READ COMMITTED transaction and commits. A transaction
 // that PostgreSQL rolled back for a serialization failure or a deadlock runs
-// again from the start, at most maxTxAttempts times in total, so fn must
+// again from the start, at most MaxTxAttempts times in total, so fn must
 // have no effects outside the transaction. Any other failure, including a
 // commit whose outcome is unknown, is returned without a retry.
-func inTx(ctx context.Context, pool *pgxpool.Pool, fn func(pgx.Tx) error) error {
+func InTx(ctx context.Context, pool *pgxpool.Pool, fn func(pgx.Tx) error) error {
 	for attempt := 1; ; attempt++ {
 		err := runTx(ctx, pool, fn)
 		if err == nil || !rolledBack(err) {
-			return classify(err)
+			return Classify(err)
 		}
-		if attempt == maxTxAttempts {
+		if attempt == MaxTxAttempts {
 			return fmt.Errorf("%w: gave up after %d attempts: %w", errs.ErrConflict, attempt, err)
 		}
-		if err := backoff(ctx, attempt); err != nil {
+		if err := Backoff(ctx, attempt); err != nil {
 			return err
 		}
 	}
 }
-
+// ...
 func runTx(ctx context.Context, pool *pgxpool.Pool, fn func(pgx.Tx) error) error {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -114,7 +120,7 @@ func runTx(ctx context.Context, pool *pgxpool.Pool, fn func(pgx.Tx) error) error
 	}
 	return nil
 }
-
+// ...
 // rollback gets its own short budget, because ctx may already be canceled.
 func rollback(ctx context.Context, tx pgx.Tx) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
@@ -125,10 +131,18 @@ func rollback(ctx context.Context, tx pgx.Tx) {
 	}
 }
 // ...
-// classify marks the driver failures that callers can act on. The
+// rolledBack reports whether PostgreSQL aborted the transaction for a
+// serialization failure (40001) or a deadlock (40P01). Only those are known
+// to have committed nothing, so only those are safe to run again.
+func rolledBack(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (pgErr.Code == "40001" || pgErr.Code == "40P01")
+}
+// ...
+// Classify marks the driver failures that callers can act on. The
 // classification comes first so errors.As finds it; anything else stays an
 // internal error.
-func classify(err error) error {
+func Classify(err error) error {
 	if err == nil {
 		return nil
 	}
@@ -139,7 +153,10 @@ func classify(err error) error {
 			return fmt.Errorf("%w: %w", errs.ErrConflict, err)
 		case "57014": // query_canceled: statement_timeout expired
 			return fmt.Errorf("%w: %w", errs.ErrUnavailable, err)
-		case "53300", "57P01", "57P02", "57P03": // too many connections; shutdown, crash or start-up of the server, as in a failover
+		case "53300",
+			"57P01",
+			"57P02",
+			"57P03": // too many connections; shutdown, crash or start-up of the server, as in a failover
 			return fmt.Errorf("%w: %w", errs.ErrUnavailable, err)
 		}
 		return err
@@ -253,7 +270,7 @@ READ COMMITTED is the default: each statement sees what was committed before it 
 - **Optimistic** writes carry the expected state in the statement, as above, or a version column. Use a monotonically increasing version if a status can return to an earlier value. Versions suit low contention, and locks suit coordinated changes across hot rows.
 - REPEATABLE READ does not prevent write skew. Two transactions can each check that a set is empty, each insert into it and both commit, at READ COMMITTED and at REPEATABLE READ alike. A REPEATABLE READ transaction that writes a row changed since its snapshot fails with `40001`.
 - SERIALIZABLE protects an invariant only if every transaction that writes it runs SERIALIZABLE. If one writer runs at READ COMMITTED, both inserts commit. A long read-only report at SERIALIZABLE uses `READ ONLY DEFERRABLE`, which waits for a safe snapshot and then cannot fail.
-- `inTx` opens READ COMMITTED and retries `40001` and `40P01`. A repository that needs another level opens its transaction with that `IsoLevel` and keeps the retry. The work inside runs again on a retry, so it must have no other effects.
+- `pgdb.InTx` opens READ COMMITTED and retries `40001` and `40P01`. A repository that needs another level opens its transaction with that `IsoLevel` and keeps the retry. The work inside runs again on a retry, so it must have no other effects.
 - Lock several rows in a deterministic order. Within a table, sort by key. Across tables, follow one service-wide order, parent before child (`orders` before `order_items`).
 - A row that every write updates, such as a global revision or sequence counter, serializes the writes of every replica: its ceiling is about one write per lock hold, commit included, and more replicas do not raise it. Lock it last in every transaction that updates it, which keeps the hold short, and measure the ceiling when the design depends on one ([testing](testing.md#load-and-latency-targets)).
 - Change counters and balances with relative updates, and guard limits in the same statement: `UPDATE accounts SET balance = balance - $1 WHERE id = $2 AND balance >= $1`. Check for overflow.

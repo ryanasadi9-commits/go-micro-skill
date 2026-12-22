@@ -1,31 +1,52 @@
 # gRPC
 
-Read this when the service serves or calls gRPC. It covers the server, access policies, error mapping and handlers from `example/orders/internal/adapter/inbound/grpcapi`, then outbound clients and proto rules. Another request-and-response transport needs the same pieces: an access table, an error mapping, deadlines, recovery and draining. `// ...` marks omitted lines.
+Read this when the service serves or calls gRPC. It covers the server, access policies, error mapping and handlers, then outbound clients and proto rules. The example splits them in two: `example/orders/pkg/grpcserver` holds what any gRPC service needs, and `internal/adapter/inbound/grpcapi` says what this service registers, under which rules. Another request-and-response transport needs the same pieces: an access table, an error mapping, deadlines, recovery and draining. `// ...` marks omitted lines.
 
 Contents: [server](#server) · [access policies](#access-policies) · [recovery and deadlines](#recovery-and-deadlines) · [error mapping](#error-mapping) · [handlers](#handlers) · [outbound clients](#outbound-grpc-clients) · [proto rules](#proto-rules). Streams have their own reference, [streaming](streaming.md).
 
 ## Server
 
-`example/orders/internal/adapter/inbound/grpcapi/server.go`
+`example/orders/pkg/grpcserver/server.go`
 
 ```go
-// NewServer registers the API. Every call passes through, outermost first:
-// error mapping and logging, panic recovery, the call deadline (unary only),
+type Options struct {
+	Config      Config
+	Shutdown    config.Shutdown
+	ErrorDomain string // qualifies published reasons (google.rpc.ErrorInfo.domain)
+	Verifier    auth.Verifier
+	Policies    map[string]auth.Policy // by full method name; a missing method is denied
+	Register    func(*grpc.Server)
+}
+// ...
+// New builds the server. Every call passes through, outermost first: error
+// mapping and logging, panic recovery, the call deadline (unary only),
 // deny-by-default authentication and, for streams, the drain.
-func NewServer(cfg configs.GRPC, shutdown configs.Shutdown, verifier auth.Verifier, orders commands.OrderCommands) *Server {
-	s := &Server{health: health.NewServer(), verifier: verifier, addr: cfg.Addr, shutdown: shutdown}
+func New(o Options) *Server {
+	s := &Server{
+		health:   health.NewServer(),
+		verifier: o.Verifier,
+		policies: o.Policies,
+		addr:     o.Config.Addr,
+		shutdown: o.Shutdown,
+	}
 	s.draining, s.endStreams = context.WithCancel(context.Background())
 	s.srv = grpc.NewServer(
-		grpc.MaxRecvMsgSize(cfg.MaxRecvBytes),
-		grpc.MaxConcurrentStreams(cfg.MaxStreamsPerConn), // the default is unlimited, and health Watch is a public stream
+		grpc.MaxRecvMsgSize(o.Config.MaxRecvBytes),
+		// The default is unlimited, and health Watch is a public stream.
+		grpc.MaxConcurrentStreams(o.Config.MaxStreamsPerConn),
 		grpc.KeepaliveParams(keepalive.ServerParameters{
-			MaxConnectionAge:      cfg.MaxConnectionAge,      // spreads long-lived clients over new replicas
-			MaxConnectionAgeGrace: cfg.MaxConnectionAgeGrace, // lets the calls in flight finish
+			MaxConnectionAge:      o.Config.MaxConnectionAge,      // spreads long-lived clients over new replicas
+			MaxConnectionAgeGrace: o.Config.MaxConnectionAgeGrace, // lets the calls in flight finish
 		}),
-		grpc.ChainUnaryInterceptor(unaryErrors, unaryRecover, unaryDeadline(cfg.CallTimeout), s.unaryAuth),
-		grpc.ChainStreamInterceptor(streamErrors, streamRecover, s.streamAuth, s.streamDrain),
+		grpc.ChainUnaryInterceptor(
+			UnaryErrors(o.ErrorDomain),
+			unaryRecover,
+			unaryDeadline(o.Config.CallTimeout),
+			s.unaryAuth,
+		),
+		grpc.ChainStreamInterceptor(StreamErrors(o.ErrorDomain), streamRecover, s.streamAuth, s.streamDrain),
 	)
-	ordersv1.RegisterOrderServiceServer(s.srv, orderServer{orders: orders})
+	o.Register(s.srv)
 	healthpb.RegisterHealthServer(s.srv, s.health)
 	s.health.SetServingStatus("", healthpb.HealthCheckResponse_NOT_SERVING)
 	return s
@@ -64,6 +85,30 @@ func (s *Server) Serve(ctx context.Context, lis net.Listener) error {
 }
 ```
 
+The adapter registers its service and rules, and adds nothing else:
+
+`example/orders/internal/adapter/inbound/grpcapi/server.go`
+
+```go
+func NewServer(
+	cfg grpcserver.Config,
+	shutdown config.Shutdown,
+	verifier auth.Verifier,
+	orders commands.OrderCommands,
+) *grpcserver.Server {
+	return grpcserver.New(grpcserver.Options{
+		Config:      cfg,
+		Shutdown:    shutdown,
+		ErrorDomain: ErrorDomain,
+		Verifier:    verifier,
+		Policies:    Policies(),
+		Register: func(s *grpc.Server) {
+			ordersv1.RegisterOrderServiceServer(s, orderServer{orders: orders})
+		},
+	})
+}
+```
+
 - The interceptor order matters. Error mapping is outermost, so it also sees recovered panics and authentication failures. The deadline comes before authentication, so verification is bounded too.
 - `Run` listens with `net.ListenConfig` and blocks in `Serve` until ctx ends; tests call `Serve` with an in-memory listener. Health reports `NOT_SERVING` until serving starts and again from the moment draining starts.
 - A drain that runs out of time cancels the remaining calls and returns an error, so the process exits with a failure.
@@ -76,30 +121,40 @@ func (s *Server) Serve(ctx context.Context, lis net.Listener) error {
 
 ## Access policies
 
-`example/orders/internal/adapter/inbound/grpcapi/interceptors.go`
+`example/orders/internal/adapter/inbound/grpcapi/server.go`
 
 ```go
-// policies lists every RPC this server exposes. A method that is missing is
+// Policies lists every RPC this server exposes. A method that is missing is
 // denied, so a new RPC stays closed until someone gives it a rule. A test
 // checks that every registered method has one.
-var policies = map[string]policy{
-	ordersv1.OrderService_PlaceOrder_FullMethodName:  {action: "orders.place"},
-	ordersv1.OrderService_CancelOrder_FullMethodName: {action: "orders.cancel"},
-	ordersv1.OrderService_GetOrder_FullMethodName:    {action: "orders.read"},
-	healthpb.Health_Check_FullMethodName:             {public: true},
-	healthpb.Health_List_FullMethodName:              {public: true},
-	healthpb.Health_Watch_FullMethodName:             {public: true},
-}
-// ...
-func (s *Server) authenticate(ctx context.Context, method string) (context.Context, error) {
-	p, ok := policies[method]
-	if !ok {
-		return nil, errNoPolicy
+func Policies() map[string]auth.Policy {
+	return map[string]auth.Policy{
+		ordersv1.OrderService_PlaceOrder_FullMethodName:  {Action: permission.PlaceOrder},
+		ordersv1.OrderService_CancelOrder_FullMethodName: {Action: permission.CancelOrder},
+		ordersv1.OrderService_GetOrder_FullMethodName:    {Action: permission.ReadOrder},
+		healthpb.Health_Check_FullMethodName:             {Public: true},
+		healthpb.Health_List_FullMethodName:              {Public: true},
+		healthpb.Health_Watch_FullMethodName:             {Public: true},
 	}
-	if p.public {
+}
+```
+
+`example/orders/pkg/grpcserver/interceptors.go`
+
+```go
+func (s *Server) authenticate(ctx context.Context, method string) (context.Context, error) {
+	p, ok := s.policies[method]
+	if !ok {
+		return nil, ErrNoPolicy
+	}
+	if p.Public {
 		return ctx, nil
 	}
-	id, err := s.verifier.Verify(ctx, bearerToken(ctx), p.action)
+	if p.Action == "" {
+		return nil, ErrNoPolicy
+	}
+	md, _ := metadata.FromIncomingContext(ctx)
+	id, err := s.verifier.Verify(ctx, auth.Bearer(md.Get("authorization")), p.Action)
 	if err != nil {
 		return nil, err
 	}
@@ -109,15 +164,16 @@ func (s *Server) authenticate(ctx context.Context, method string) (context.Conte
 
 - One table names the rule for every method, and the unary and stream interceptors both enforce it. A method missing from the table is refused with Internal and logged at Error, because it is a server bug.
 - Use the generated `..._FullMethodName` constants, never hand-written strings.
+- A permission has one definition, in `internal/adapter/inbound/permission`, which both transports read. A name typed again in each table drifts, and the drift grants or refuses access silently.
 - Registered services you did not write count too. The health service has three methods (`Check`, `List`, `Watch`). A table written before grpc-go added `List` misses it, and the coverage test reports the gap.
 - Handlers read the caller with `auth.FromContext`. Missing identity is a wiring bug and returns an internal error.
 - `auth.Verifier` implementations deny on any failure. `ErrUnavailable` (for example, an introspection endpoint is down) maps to Unavailable, never to access.
-- A verifier also checks the claims it hands on, because they become storage keys. The example's JWT verifier refuses a subject or tenant that is empty, longer than 255 bytes, invalid UTF-8 or holds control characters, so such a token gets Unauthenticated instead of a database error (`validClaim` in `auth/jwt.go`).
+- A verifier also checks the claims it hands on, because they become storage keys. The example's JWT verifier refuses a subject or tenant that is empty, longer than 255 bytes, invalid UTF-8 or holds control characters, so such a token gets Unauthenticated instead of a database error (`validClaim` in `pkg/auth/jwt.go`).
 - Delegated actions, where someone acts on another person's behalf, need explicit permissions and separate actor and subject identities.
 
 ## Recovery and deadlines
 
-`example/orders/internal/adapter/inbound/grpcapi/interceptors.go`
+`example/orders/pkg/grpcserver/interceptors.go`
 
 ```go
 // unaryDeadline caps every call at d. An earlier deadline from the caller
@@ -129,51 +185,70 @@ func unaryDeadline(d time.Duration) grpc.UnaryServerInterceptor {
 		return handler(ctx, req)
 	}
 }
-
-func unaryRecover(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (resp any, err error) {
+// ...
+func unaryRecover(
+	ctx context.Context,
+	req any,
+	info *grpc.UnaryServerInfo,
+	handler grpc.UnaryHandler,
+) (resp any, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			logPanic(ctx, info.FullMethod, r)
+			panics.Log(ctx, "handler panic", r, "rpc", info.FullMethod)
 			resp, err = nil, errPanic
 		}
 	}()
 	return handler(ctx, req)
 }
-// ...
-// logPanic logs the panic value only for runtime errors, because other values
-// may hold request data.
-func logPanic(ctx context.Context, method string, r any) {
-	attrs := []any{"rpc", method, "panic_type", fmt.Sprintf("%T", r), "stack", string(debug.Stack())}
-	if re, ok := r.(runtime.Error); ok {
-		attrs = append(attrs, "panic", re.Error())
+```
+
+The gRPC server and the HTTP server log a panic through one function, so the rule about its value has one place:
+
+`example/common/panics/panics.go`
+
+```go
+func Log(ctx context.Context, message string, value any, attrs ...any) {
+	all := append(attrs, "panic_type", fmt.Sprintf("%T", value), "stack", string(debug.Stack()))
+	if re, ok := value.(runtime.Error); ok {
+		all = append(all, "panic", re.Error())
 	}
-	slog.ErrorContext(ctx, "handler panic", attrs...)
+	slog.ErrorContext(ctx, message, all...)
 }
 ```
 
 ## Error mapping
 
-`example/orders/internal/adapter/inbound/grpcapi/status.go`
+`example/orders/pkg/grpcserver/status.go`
 
 ```go
-// unaryErrors is the outermost interceptor: it maps every error to a
-// status and logs one line per failed call. Handlers return errors as they
-// are.
-func unaryErrors(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-	start := time.Now()
-	resp, err := handler(ctx, req)
-	if err == nil {
-		return resp, nil
+// UnaryErrors is the outermost interceptor: it maps every error to a status
+// and logs one line per failed call. Handlers return errors as they are.
+func UnaryErrors(domain string) grpc.UnaryServerInterceptor {
+	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		start := time.Now()
+		resp, err := handler(ctx, req)
+		if err == nil {
+			return resp, nil
+		}
+		st := Status(domain, info.FullMethod, err)
+		logFailure(
+			ctx,
+			failedCall{
+				method:    info.FullMethod,
+				requestID: requestID(req),
+				status:    st,
+				err:       err,
+				duration:  time.Since(start),
+			},
+		)
+		return nil, st.Err()
 	}
-	st := toStatus(info.FullMethod, err)
-	logFailure(ctx, failedCall{method: info.FullMethod, requestID: requestID(req), status: st, err: err, duration: time.Since(start)})
-	return nil, st.Err()
 }
 // ...
-// toStatus decides what a caller may learn from err. Business errors keep
-// their message and carry their reason in ErrorInfo; everything unknown
-// becomes a bare Internal.
-func toStatus(method string, err error) *status.Status {
+// Status decides what a caller may learn from err. Business errors keep their
+// message and carry their reason in ErrorInfo; everything unknown becomes a
+// bare Internal.
+func Status(domain, method string, err error) *status.Status {
 	// grpc-go's own services, such as health, return statuses on purpose:
 	// theirs pass through. Any other status is treated like any other error,
 	// so a downstream call's code and message never reach the caller.
@@ -198,8 +273,8 @@ func toStatus(method string, err error) *status.Status {
 	if !errors.As(err, &e) || e.Kind() == errs.Internal {
 		return status.New(codes.Internal, "internal error")
 	}
-	st := status.New(grpcCode(e.Kind()), e.Error())
-	if detailed, derr := st.WithDetails(&errdetails.ErrorInfo{Reason: e.Reason(), Domain: errorDomain}); derr == nil {
+	st := status.New(code(e.Kind()), e.Error())
+	if detailed, derr := st.WithDetails(&errdetails.ErrorInfo{Reason: e.Reason(), Domain: domain}); derr == nil {
 		return detailed
 	}
 	return st
@@ -208,9 +283,9 @@ func toStatus(method string, err error) *status.Status {
 
 - Handlers never build statuses. Only this interceptor maps errors, so the rules in SKILL.md §6 apply in one place.
 - A status returned by your own code is treated like any other unknown error. This catches the common bug of returning a downstream service's error unchanged, which would forward its code (even Unauthenticated) and its message to your caller.
-- The reason travels in `google.rpc.ErrorInfo`, with `Domain` set to a constant naming the service, here `orders.yourorg.com`. Clients read it like this:
+- The reason travels in `google.rpc.ErrorInfo`, with `Domain` set to a constant naming the service (`grpcapi.ErrorDomain`, `orders.yourorg.com`), which the plumbing receives as a parameter. Clients read it like this:
 
-`example/orders/internal/adapter/inbound/grpcapi/server_test.go`
+`example/orders/internal/adapter/inbound/grpcapi/test/server_test.go`
 
 ```go
 			var reason, domain string
@@ -232,8 +307,11 @@ type orderServer struct {
 	ordersv1.UnimplementedOrderServiceServer
 	orders commands.OrderCommands
 }
-
-func (s orderServer) PlaceOrder(ctx context.Context, req *ordersv1.PlaceOrderRequest) (*ordersv1.PlaceOrderResponse, error) {
+// ...
+func (s orderServer) PlaceOrder(
+	ctx context.Context,
+	req *ordersv1.PlaceOrderRequest,
+) (*ordersv1.PlaceOrderResponse, error) {
 	id, ok := auth.FromContext(ctx)
 	if !ok {
 		return nil, errNoIdentity
@@ -248,9 +326,9 @@ func (s orderServer) PlaceOrder(ctx context.Context, req *ordersv1.PlaceOrderReq
 		return nil, err
 	}
 	return &ordersv1.PlaceOrderResponse{
-		Meta:    responseMeta(req.GetMeta()),
+		Meta:    grpcserver.ResponseMeta(req.GetMeta()),
 		OrderId: res.OrderID,
-		Status:  toProtoStatus(res.Status),
+		Status:  ProtoStatus(res.Status),
 	}, nil
 }
 ```
@@ -259,7 +337,7 @@ func (s orderServer) PlaceOrder(ctx context.Context, req *ordersv1.PlaceOrderReq
 - Read request fields through the generated getters, which are safe on nil messages. The protogetter linter enforces this.
 - Embed `Unimplemented<Service>Server` by value (grpc-go checks this at registration). The build keeps compiling when the shared contract gains an RPC: the new method answers Unimplemented, and the policy test fails until it has a rule. If the contract and the service always change together and you want the compiler to demand every method, embed `Unsafe<Service>Server` instead.
 - Map enums with an explicit `switch`, and map unknown values to `..._UNSPECIFIED`.
-- Echo only a validated request ID (`responseMeta`). Generate fresh per-call metadata on every response, replays included.
+- Echo only a validated request ID (`grpcserver.ResponseMeta`). Generate fresh per-call metadata on every response, replays included.
 
 ## Outbound gRPC clients
 
@@ -322,5 +400,5 @@ message PlaceOrderRequest {
 - Enum values are UPPER_SNAKE, prefixed with the enum name, and start with `<ENUM>_UNSPECIFIED = 0`.
 - Each RPC has its own `<Rpc>Request` and `<Rpc>Response`. Shared shapes get their own messages.
 - Before the first release you may renumber freely. After it, never reuse or renumber a field: mark removed fields `reserved`, and put breaking changes in `v2`.
-- The `.proto` has no comments: its names carry the meaning. The RPC guide in the service's API page carries what names cannot: each RPC's request, response, permission, retry behavior and error reasons; each field's meaning, units, bounds and presence; each enum value's meaning, and what a client does with a value it does not know; then deadlines, connections, examples and recovery. A field name means the same in every message, so the guide describes it once. Tests compare the guide with the generated descriptors, so an RPC, a field or an enum value cannot be added without it (`example/orders/docs/api.md` § RPC guide and § Order statuses, `grpcapi/rpcguide_test.go`).
+- The `.proto` has no comments: its names carry the meaning. The RPC guide in the service's API page carries what names cannot: each RPC's request, response, permission, retry behavior and error reasons; each field's meaning, units, bounds and presence; each enum value's meaning, and what a client does with a value it does not know; then deadlines, connections, examples and recovery. A field name means the same in every message, so the guide describes it once. Tests compare the guide with the generated descriptors, so an RPC, a field or an enum value cannot be added without it (`example/orders/docs/api.md` § RPC guide and § Order statuses, `grpcapi/test/rpcguide_test.go`).
 - Regenerate in the same change and never edit `gen/`. `buf lint` and `buf breaking` run in CI ([shared-modules](shared-modules.md), [testing](testing.md)).

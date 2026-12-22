@@ -76,10 +76,25 @@ func placeOrderKey(cmd commands.PlaceOrderCommand) repository.IdempotencyKey {
 
 ### 2. Claim the key before reading mutable state
 
-`example/orders/internal/adapter/outbound/postgres/keys.go`
+The key table and its statements are the same in any service, so they are in `example/orders/pkg/idempotency`. The repository calls them inside its transaction and reports a reused key as the domain's `IDEMPOTENCY_KEY_REUSED`.
+
+`example/orders/pkg/idempotency/idempotency.go`
 
 ```go
-func claimKey(ctx context.Context, tx pgx.Tx, tenantID string, key repository.IdempotencyKey) (saved []byte, claimed bool, err error) {
+type Key struct {
+	TenantID    string
+	Scoped      string // the caller's key within its scope, such as the operation and the customer
+	Fingerprint string // a digest of the request, to tell a retry from a reuse
+}
+// ...
+// Claim claims key for this transaction. claimed is true when this
+// transaction now owns the key and must do the work. Otherwise another
+// transaction committed the key first, and Claim returns the result it
+// recorded, or ErrKeyReused if that request differed.
+//
+// Call it before reading any mutable state: a replay must get the recorded
+// result even when the state has changed since.
+func Claim(ctx context.Context, tx pgx.Tx, key Key) (saved []byte, claimed bool, err error) {
 	// If another transaction holds an uncommitted claim, this insert waits
 	// for it (up to lock_timeout), then claims the key if that transaction
 	// rolled back, or does nothing if it committed.
@@ -87,7 +102,7 @@ func claimKey(ctx context.Context, tx pgx.Tx, tenantID string, key repository.Id
 		INSERT INTO idempotency_keys (tenant_id, scoped_key, fingerprint)
 		VALUES ($1, $2, $3)
 		ON CONFLICT (tenant_id, scoped_key) DO NOTHING`,
-		tenantID, key.Scoped, key.Fingerprint)
+		key.TenantID, key.Scoped, key.Fingerprint)
 	if err != nil {
 		return nil, false, fmt.Errorf("claim idempotency key: %w", err)
 	}
@@ -100,14 +115,14 @@ func claimKey(ctx context.Context, tx pgx.Tx, tenantID string, key repository.Id
 	err = tx.QueryRow(ctx, `
 		SELECT fingerprint, result FROM idempotency_keys
 		 WHERE tenant_id = $1 AND scoped_key = $2`,
-		tenantID, key.Scoped).Scan(&fingerprint, &saved)
+		key.TenantID, key.Scoped).Scan(&fingerprint, &saved)
 	switch {
-	case errors.Is(err, pgx.ErrNoRows): // deleted in between, e.g. by retention cleanup
+	case errors.Is(err, pgx.ErrNoRows): // deleted in between, by Prune
 		return nil, false, fmt.Errorf("%w: idempotency key vanished during claim", errs.ErrConflict)
 	case err != nil:
 		return nil, false, fmt.Errorf("read idempotency key: %w", err)
 	case fingerprint != key.Fingerprint:
-		return nil, false, domain.ErrIdempotencyKeyReused
+		return nil, false, ErrKeyReused
 	case saved == nil:
 		return nil, false, errors.New("idempotency key was committed without a result")
 	}
@@ -129,19 +144,24 @@ The service hands the business rules to the repository as a function, which runs
 
 ```go
 	out, err := s.repo.PlaceOrder(ctx, cmd.TenantID, placeOrderKey(cmd), func() (*domain.Order, error) {
-		return domain.NewOrder(s.newID(), domain.Owner{TenantID: cmd.TenantID, CustomerID: cmd.CustomerID}, toDomainItems(cmd.Items))
+		return domain.NewOrder(
+			s.newID(),
+			domain.Owner{TenantID: cmd.TenantID, CustomerID: cmd.CustomerID},
+			toDomainItems(cmd.Items),
+		)
 	})
 ```
 
 `example/orders/internal/adapter/outbound/postgres/order.go`
 
 ```go
-	err := inTx(ctx, r.pool, func(tx pgx.Tx) error {
-		saved, claimed, err := claimKey(ctx, tx, tenantID, key)
+	claimed := idempotency.Key{TenantID: tenantID, Scoped: key.Scoped, Fingerprint: key.Fingerprint}
+	err := pgdb.InTx(ctx, r.pool, func(tx pgx.Tx) error {
+		saved, fresh, err := claim(ctx, tx, claimed)
 		if err != nil {
 			return err
 		}
-		if !claimed {
+		if !fresh {
 			out, err = decodeOutcome(saved)
 			return err
 		}
@@ -156,15 +176,18 @@ The service hands the business rules to the repository as a function, which runs
 			return err
 		}
 		out = repository.OrderOutcome{OrderID: o.ID(), Status: o.Status()}
-		return completeKey(ctx, tx, tenantID, key, toOutcomeJSON(out))
+		return idempotency.Complete(ctx, tx, claimed, toOutcomeJSON(out))
 	})
+	if err != nil {
+		return repository.OrderOutcome{}, err
+	}
 ```
 
-`example/orders/internal/adapter/outbound/postgres/keys.go`
+`example/orders/pkg/idempotency/idempotency.go`
 
 ```go
-// completeKey runs in the same transaction as the work it records.
-func completeKey(ctx context.Context, tx pgx.Tx, tenantID string, key repository.IdempotencyKey, outcome any) error {
+// Complete runs in the same transaction as the work it records.
+func Complete(ctx context.Context, tx pgx.Tx, key Key, outcome any) error {
 	result, err := json.Marshal(outcome)
 	if err != nil {
 		return fmt.Errorf("encode idempotency result: %w", err)
@@ -172,7 +195,7 @@ func completeKey(ctx context.Context, tx pgx.Tx, tenantID string, key repository
 	tag, err := tx.Exec(ctx, `
 		UPDATE idempotency_keys SET result = $3
 		 WHERE tenant_id = $1 AND scoped_key = $2 AND result IS NULL`,
-		tenantID, key.Scoped, result)
+		key.TenantID, key.Scoped, result)
 	if err != nil {
 		return fmt.Errorf("record idempotency result: %w", err)
 	}
@@ -185,7 +208,7 @@ func completeKey(ctx context.Context, tx pgx.Tx, tenantID string, key repository
 
 - A replay never runs the rules, so a release that tightens one cannot break the retry of a request an earlier release accepted. An order for 8,000 units, accepted under a 10,000 limit, still replays after the limit drops to 5,000. Running `NewOrder` before the claim would answer that retry with `INVALID_QUANTITY`, although the order exists.
 - After a successful claim, load the authoritative state under a lock, apply the domain rule, write the effects and record the result, all in one transaction. `UpdateOrder` runs the caller's rule after the claim and the row lock ([postgres](postgres.md)).
-- The rule functions are pure: `inTx` may call them again when it retries the transaction, and they have no other effects. Here `create` takes a new ID on each call, which the fingerprint leaves out.
+- The rule functions are pure: `pgdb.InTx` may call them again when it retries the transaction, and they have no other effects. Here `create` takes a new ID on each call, which the fingerprint leaves out.
 - The price is that a request the rules reject costs a transaction. The contract checks before the claim still turn away malformed requests without one.
 - Store the minimum the response needs: here the order ID and its status at the time. Never store more than the caller may see.
 - Report success only after the commit. This synchronous design never commits a claim without its result.
@@ -212,15 +235,31 @@ CREATE INDEX idempotency_keys_created_at_idx ON idempotency_keys (created_at);
 ```
 
 - Document which response fields replay exactly and which are fresh on each call. Here the order ID and the original status replay, and the response metadata is new.
-- Keep keys for longer than the longest client retry or redelivery window. Delete them in bounded batches, repeating until a batch deletes nothing:
+- Keep keys for longer than the longest client retry or redelivery window (`IDEMPOTENCY_RETENTION`, 7 days here), then delete them, or the table grows without limit. Delete in bounded batches, repeating until a batch comes back short, from a job that one replica claims ([scaling](scaling.md#jobs-and-schedulers)):
 
-```sql
-DELETE FROM idempotency_keys k
- USING (SELECT tenant_id, scoped_key FROM idempotency_keys
-         WHERE created_at < now() - interval '7 days'
-         ORDER BY created_at
-         LIMIT 1000) expired
- WHERE k.tenant_id = expired.tenant_id AND k.scoped_key = expired.scoped_key;
+`example/orders/pkg/idempotency/idempotency.go`
+
+```go
+// Prune deletes the keys older than retention, batch rows at a time, so no
+// delete holds locks or produces dead rows for long. A retry later than that
+// runs again as a new request.
+func Prune(ctx context.Context, pool *pgxpool.Pool, retention time.Duration, batch int) (deleted int64, err error) {
+	for {
+		tag, err := pool.Exec(ctx, `
+			DELETE FROM idempotency_keys
+			 WHERE ctid IN (SELECT ctid FROM idempotency_keys
+			                 WHERE created_at < now() - make_interval(secs => $1)
+			                 ORDER BY created_at LIMIT $2)`,
+			retention.Seconds(), batch)
+		if err != nil {
+			return deleted, fmt.Errorf("delete old idempotency keys: %w", err)
+		}
+		deleted += tag.RowsAffected()
+		if tag.RowsAffected() < int64(batch) {
+			return deleted, nil
+		}
+	}
+}
 ```
 
 - Cleanup never removes a claim in flight, because uncommitted rows are invisible to it. A key deleted between a claim's insert and its read surfaces as Conflict, and the client retries.
@@ -238,4 +277,4 @@ DELETE FROM idempotency_keys k
 - A rejected request or change records nothing: a retry runs the rules again, and the key stays usable ("a rejected request or change records nothing").
 - Another customer or tenant using the same key sees nothing of the first one's result, because the key is scoped and every call is authorized ("orders are visible only to their owner").
 
-The quoted names are subtests of the port's contract suite, `example/orders/internal/port/outbound/repository/repositorytest/contract.go`, which the PostgreSQL adapter and the in-memory repository both run. The PostgreSQL-only tests are in `example/orders/internal/adapter/outbound/postgres/postgres_test.go`, the service tests in `example/orders/internal/service/order_test.go`.
+The quoted names are subtests of the port's contract suite, `example/orders/internal/port/outbound/repository/repositorytest/contract.go`, which the PostgreSQL adapter and the in-memory repository both run. The PostgreSQL-only tests are in `example/orders/internal/adapter/outbound/postgres/test/postgres_test.go`, those of the key table and its cleanup in `example/orders/pkg/idempotency/test`, and the service tests in `example/orders/internal/service/test/order_test.go`.
