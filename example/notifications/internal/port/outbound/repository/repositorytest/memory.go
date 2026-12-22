@@ -32,7 +32,12 @@ func NewMemory() *Memory {
 	return &Memory{entries: map[string]entry{}, first: map[string]repository.Attempt{}}
 }
 
-func (m *Memory) Claim(_ context.Context, key string, lease time.Duration, attempt repository.Attempt) (repository.Claim, error) {
+func (m *Memory) Claim(
+	_ context.Context,
+	key string,
+	lease time.Duration,
+	attempt repository.Attempt,
+) (repository.Claim, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if e, ok := m.current(key); ok {

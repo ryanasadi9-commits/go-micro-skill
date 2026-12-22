@@ -29,7 +29,7 @@ The service ignores fields it does not know, so a producer may add one before ev
 | `template` and parameter names | 1 to 64 bytes | `MaxTemplateBytes` |
 | Parameters | at most 20 | `MaxParams` |
 | A parameter's value | at most 1024 bytes | `MaxParamValueBytes` |
-| The whole event | at most 65536 bytes (64 KiB) | `maxEventBytes` |
+| The whole event | at most 65536 bytes (64 KiB) | `MaxEventBytes` |
 
 ## Guarantees
 

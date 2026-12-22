@@ -27,13 +27,29 @@ func DeliveryRepository(t *testing.T, newRepo func(t *testing.T) repository.Deli
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := repo.Claim(ctx, "t1.e1", time.Minute, attempt("mail")); !errors.Is(err, domain.ErrDeliveryInProgress) {
+		if _, err := repo.Claim(
+			ctx,
+			"t1.e1",
+			time.Minute,
+			attempt("mail"),
+		); !errors.Is(
+			err,
+			domain.ErrDeliveryInProgress,
+		) {
 			t.Fatalf("a claim while one is in force: %v", err)
 		}
 		if err := repo.Complete(ctx, c, "msg-1"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := repo.Claim(ctx, "t1.e1", time.Minute, attempt("mail")); !errors.Is(err, domain.ErrAlreadyDelivered) {
+		if _, err := repo.Claim(
+			ctx,
+			"t1.e1",
+			time.Minute,
+			attempt("mail"),
+		); !errors.Is(
+			err,
+			domain.ErrAlreadyDelivered,
+		) {
 			t.Fatalf("a claim after the record: %v", err)
 		}
 		if _, err := repo.Claim(ctx, "t1.e2", time.Minute, attempt("mail")); err != nil {
@@ -118,7 +134,15 @@ func DeliveryRepository(t *testing.T, newRepo func(t *testing.T) repository.Deli
 			t.Fatal(err)
 		}
 		time.Sleep(2500 * time.Millisecond) // well past the claim's lease
-		if _, err := repo.Claim(ctx, "t1.e1", time.Second, attempt("mail")); !errors.Is(err, domain.ErrAlreadyDelivered) {
+		if _, err := repo.Claim(
+			ctx,
+			"t1.e1",
+			time.Second,
+			attempt("mail"),
+		); !errors.Is(
+			err,
+			domain.ErrAlreadyDelivered,
+		) {
 			t.Fatalf("the record ended with the claim: %v", err)
 		}
 	})
@@ -145,7 +169,13 @@ func DeliveryRepository(t *testing.T, newRepo func(t *testing.T) repository.Deli
 		if c = claimWhenFree(t, repo, "t1.e1"); !same(c.First, first) {
 			t.Fatalf("after a lease ended: %+v, want %+v", c.First, first)
 		}
-		if c, err := repo.Claim(ctx, "t1.e2", time.Second, attempt("other")); err != nil || c.First.Provider != "other" {
+		if c, err := repo.Claim(
+			ctx,
+			"t1.e2",
+			time.Second,
+			attempt("other"),
+		); err != nil ||
+			c.First.Provider != "other" {
 			t.Fatalf("another delivery's first send: %+v, %v", c.First, err)
 		}
 	})

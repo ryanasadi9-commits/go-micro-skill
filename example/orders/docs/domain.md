@@ -14,7 +14,7 @@ One term per concept. Code, wire and storage use these names. Where they differ,
 | SKU | The stock-keeping unit that identifies a product. The service checks its form only: it does not know whether the product exists. | `SKU` | `sku` |
 | Quantity | How many units of a SKU, a whole number from 1 to 10000. | `Quantity`; the limit `MaxQuantity` | `quantity` |
 | Tenant | The organization that the customer belongs to. Every key in storage starts with it. | `TenantID` | token claim `tenant_id`, column `tenant_id` |
-| Customer | The person or account that places an order and owns it. The token's subject. | `CustomerID`; `auth.Identity.Subject` in the auth adapter | token claim `sub`, column `customer_id` |
+| Customer | The person or account that places an order and owns it. The token's subject. | `CustomerID`; `auth.Identity.Subject` | token claim `sub`, column `customer_id` |
 | Owner | The tenant and the customer an order belongs to. Every lookup and write of an order is scoped by both, so another customer's order reads as not found. | `domain.Owner` | columns `tenant_id` and `customer_id` |
 | Status | Where an order is in its lifecycle: PLACED, PAID or CANCELLED. [flows.md](flows.md#order-lifecycle) shows the changes. | `domain.OrderStatus` | `status`; protobuf `OrderStatus` with values prefixed `ORDER_STATUS_` |
 | Place | Create a new order in status PLACED. Not "create" or "submit". | `PlaceOrder` | `placeOrder`, RPC `PlaceOrder`, permission `orders.place` |
@@ -42,7 +42,7 @@ Limits that callers must know, with the constants that hold them, are in [api.md
 
 ## Ownership
 
-- The service owns the `orders`, `order_items` and `idempotency_keys` tables. No other service reads or writes them. Others ask through the API.
+- The service owns the `orders`, `order_items`, `idempotency_keys` and `job_runs` tables. No other service reads or writes them. Others ask through the API.
 - The token issuer owns identities and permissions. The service only reads them from verified tokens.
 - Products, prices, payments and delivery are outside this service. An order item names a SKU, which this service does not look up.
 
@@ -53,7 +53,7 @@ flowchart LR
     caller([Caller]) -- "HTTP or gRPC, bearer JWT" --> inbound
     issuer([Token issuer]) -. "JWKS, fetched at startup and refreshed" .-> inbound
     subgraph service [orders process]
-        inbound["Inbound adapters: httpapi, grpcapi, auth"] --> uc["Use cases: service, domain"]
+        inbound["Inbound adapters: httpapi, grpcapi"] --> uc["Use cases: service, domain"]
         uc --> repo["PostgreSQL adapter"]
     end
     repo -- "SQL, session limits" --> db[(PostgreSQL)]
@@ -75,8 +75,11 @@ flowchart TD
     app --> svc["service"]
     http --> in["port/inbound/commands"]
     grpc --> in
-    http --> auth["adapter/inbound/auth"]
-    grpc --> auth
+    http --> perm["adapter/inbound/permission"]
+    grpc --> perm
+    http --> pkg["pkg/: auth, grpcserver, jsonbody"]
+    grpc --> pkg
+    pg --> db["pkg/: pgdb, idempotency"]
     svc --> in
     svc --> out["port/outbound/repository"]
     svc --> dom["domain"]
@@ -86,21 +89,22 @@ flowchart TD
 ```
 
 - The arrows are imports. Lint rules in `.golangci.yml` reject any other import between these packages.
+- **`pkg/`** holds what knows nothing about orders: token verification, the gRPC server, database, key and job plumbing. It never imports `internal` or `configs`, so another service can take a package as it is. HTTP serving, errors and logging of panics are in the shared `common` module.
 - **Inbound adapters** translate: HTTP JSON or protobuf in, a command of `port/inbound/commands` out, and the result back. They own the wire names and the mapping of error kinds to status codes. They never see the domain types.
 - **The service** orchestrates one use case: it checks the caller and the key, builds the scoped key and fingerprint, and hands the domain rule to the repository as a function, which runs it after the key is claimed.
 - **The domain** holds the rules and imports nothing but the standard library and `common/errs`.
 - **The PostgreSQL adapter** implements `repository.OrderRepository`. It claims the key, runs the rule and records the outcome in one transaction.
-- **`internal/application`** is the only package that knows every concrete type. It wires them and runs the servers.
+- **`internal/application`** is the only package that knows every concrete type. It wires them and runs the servers and the job scheduler.
 
 ## Use cases from entry point to outcome
 
 | Business action | Use case | HTTP | gRPC | Permission | Flow | Tests |
 |---|---|---|---|---|---|---|
-| Place an order | `PlaceOrder` | `POST /v1/orders` | `PlaceOrder` | `orders.place` | [PlaceOrder](flows.md#placeorder) | `service/order_test.go`, `repositorytest/contract.go`, `application/docs_test.go` |
-| Cancel an order | `CancelOrder` | `POST /v1/orders/{id}/cancel` | `CancelOrder` | `orders.cancel` | [CancelOrder](flows.md#cancelorder) | `service/order_test.go`, `repositorytest/contract.go`, `application/docs_test.go` |
-| Read an order | `GetOrder` | `GET /v1/orders/{id}` | `GetOrder` | `orders.read` | [GetOrder](flows.md#getorder) | `service/order_test.go`, `repositorytest/contract.go`, `application/docs_test.go` |
+| Place an order | `PlaceOrder` | `POST /v1/orders` | `PlaceOrder` | `orders.place` | [PlaceOrder](flows.md#placeorder) | `service/test/order_test.go`, `repositorytest/contract.go`, `application/test/docs_test.go` |
+| Cancel an order | `CancelOrder` | `POST /v1/orders/{id}/cancel` | `CancelOrder` | `orders.cancel` | [CancelOrder](flows.md#cancelorder) | `service/test/order_test.go`, `repositorytest/contract.go`, `application/test/docs_test.go` |
+| Read an order | `GetOrder` | `GET /v1/orders/{id}` | `GetOrder` | `orders.read` | [GetOrder](flows.md#getorder) | `service/test/order_test.go`, `repositorytest/contract.go`, `application/test/docs_test.go` |
 
-A use case needs one entry point of any kind, and a cell may bind several, such as a route and the legacy route it replaced ([published names](#published-names)). The adapters' tests call every route and RPC they register and check the use case it invokes against this table; `internal/application/docs_test.go` checks the table against `commands.OrderCommands`, `api/openapi.yaml` and `orders.proto`.
+A use case needs one entry point of any kind, and a cell may bind several, such as a route and the legacy route it replaced ([published names](#published-names)). The adapters' tests call every route and RPC they register and check the use case it invokes against this table; `internal/application/test/docs_test.go` checks the table against `commands.OrderCommands`, `api/openapi.yaml` and `orders.proto`.
 
 ## Published names
 

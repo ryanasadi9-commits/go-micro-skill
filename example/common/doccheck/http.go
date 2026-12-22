@@ -100,7 +100,7 @@ func Placeholder(body string) (string, bool) {
 // request body before calling Replay.
 func Replay(t testing.TB, h http.Handler, e Exchange) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest(e.Method, e.Target, strings.NewReader(e.Body))
+	req := httptest.NewRequestWithContext(t.Context(), e.Method, e.Target, strings.NewReader(e.Body))
 	for name, values := range e.Header {
 		for _, v := range values {
 			req.Header.Add(name, v)

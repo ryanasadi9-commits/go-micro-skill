@@ -30,13 +30,14 @@ type NotificationService struct {
 	deliveries repository.DeliveryRepository
 	mail       client.MailClient
 	limits     Limits
-	now        func() time.Time // replaced by tests
+	now        func() time.Time
 }
 
 var _ commands.NotificationCommands = (*NotificationService)(nil)
 
-func NewNotificationService(deliveries repository.DeliveryRepository, mail client.MailClient, limits Limits) *NotificationService {
-	return &NotificationService{deliveries: deliveries, mail: mail, limits: limits, now: time.Now}
+func NewNotificationService(deliveries repository.DeliveryRepository, mail client.MailClient, limits Limits,
+	now func() time.Time) *NotificationService {
+	return &NotificationService{deliveries: deliveries, mail: mail, limits: limits, now: now}
 }
 
 // DeliverNotification claims the delivery, sends, then records the send.
@@ -53,7 +54,13 @@ func NewNotificationService(deliveries repository.DeliveryRepository, mail clien
 //     service does not send: it fails with domain.ErrOutcomeUnknown, and an
 //     operator, who can ask the provider, decides.
 func (s *NotificationService) DeliverNotification(ctx context.Context, cmd commands.DeliverNotificationCommand) error {
-	n := domain.Notification{TenantID: cmd.TenantID, EventID: cmd.EventID, To: cmd.To, Template: cmd.Template, Params: cmd.Params}
+	n := domain.Notification{
+		TenantID: cmd.TenantID,
+		EventID:  cmd.EventID,
+		To:       cmd.To,
+		Template: cmd.Template,
+		Params:   cmd.Params,
+	}
 	if err := n.Check(); err != nil {
 		return err
 	}

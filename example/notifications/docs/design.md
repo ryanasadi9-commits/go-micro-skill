@@ -66,11 +66,11 @@ The time limits nest, and startup checks all of them: mail timeout 10 s < handli
 
 | In the design | In the code |
 |---|---|
-| The consumer | `internal/adapter/inbound/consumer` |
+| The consumer | `pkg/jetconsumer` acknowledges, retries and dead-letters; `internal/adapter/inbound/consumer` says what an event means |
 | Deliver a notification | `commands.NotificationCommands.DeliverNotification`, `service.NotificationService` |
 | The invariant | `repository.DeliveryRepository`, its contract suite `repositorytest.DeliveryRepository`, and `natskv` |
 | Where a repeat is safe | `service.Limits`, `configs.Mail.ResendWithin`, `client.MailClient.Provider` |
-| Sending mail | `client.MailClient`, its contract suite `clienttest.MailClient`, and `mailclient` |
+| Sending mail | `client.MailClient`, its contract suite `clienttest.MailClient`, `mailclient`, and the provider's HTTP API in `pkg/mailapi` |
 | The time budget | `configs.Config.validate` |
 
 ## Open questions and assumptions

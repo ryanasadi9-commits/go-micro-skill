@@ -3,13 +3,14 @@ package application
 import (
 	"context"
 
+	"github.com/yourorg/common/httpserver"
 	"github.com/yourorg/thumbnails/configs"
 	"github.com/yourorg/thumbnails/internal/adapter/inbound/httpapi"
 	"github.com/yourorg/thumbnails/internal/service"
 )
 
 type App struct {
-	server *httpapi.Server
+	server *httpserver.Server
 }
 
 func New() (*App, error) {

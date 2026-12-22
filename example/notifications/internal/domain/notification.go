@@ -46,7 +46,11 @@ func validID(s string) bool {
 }
 
 func validName(s string) bool {
-	return fits(s, MaxTemplateBytes, func(c byte) bool { return 'a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '_' })
+	return fits(
+		s,
+		MaxTemplateBytes,
+		func(c byte) bool { return 'a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '_' },
+	)
 }
 
 func fits(s string, maxBytes int, ok func(byte) bool) bool {

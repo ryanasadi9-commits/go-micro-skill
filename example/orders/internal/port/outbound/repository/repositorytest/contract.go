@@ -79,16 +79,32 @@ func OrderRepository(t *testing.T, newRepo func(t *testing.T) repository.OrderRe
 	t.Run("an update replays after the order changed", func(t *testing.T) {
 		repo := newRepo(t)
 		o := newOrder(t, "o1", alice, domain.Item{SKU: "B", Quantity: 2}, domain.Item{SKU: "A", Quantity: 1})
-		if _, err := repo.PlaceOrder(t.Context(), "t1", repository.IdempotencyKey{Scoped: "p1", Fingerprint: "f"}, created(o)); err != nil {
+		if _, err := repo.PlaceOrder(
+			t.Context(),
+			"t1",
+			repository.IdempotencyKey{Scoped: "p1", Fingerprint: "f"},
+			created(o),
+		); err != nil {
 			t.Fatal(err)
 		}
 		cancelKey := repository.IdempotencyKey{Scoped: "c1", Fingerprint: "o1"}
-		if out, err := repo.UpdateOrder(t.Context(), cancelKey, refTo(o), cancel); err != nil || out.Status != domain.OrderCancelled {
+		if out, err := repo.UpdateOrder(
+			t.Context(),
+			cancelKey,
+			refTo(o),
+			cancel,
+		); err != nil ||
+			out.Status != domain.OrderCancelled {
 			t.Fatalf("cancel: %+v, %v", out, err)
 		}
 		// The order is no longer PLACED, so running the rule again would fail.
 		ran := false
-		out, err := repo.UpdateOrder(t.Context(), cancelKey, refTo(o), func(o *domain.Order) error { ran = true; return cancel(o) })
+		out, err := repo.UpdateOrder(
+			t.Context(),
+			cancelKey,
+			refTo(o),
+			func(o *domain.Order) error { ran = true; return cancel(o) },
+		)
 		if err != nil || ran || out.Status != domain.OrderCancelled {
 			t.Fatalf("replay: %+v, %v, rule ran: %v", out, err, ran)
 		}
@@ -112,17 +128,32 @@ func OrderRepository(t *testing.T, newRepo func(t *testing.T) repository.OrderRe
 			t.Fatalf("the corrected request under the same key: %v", err)
 		}
 		o := newOrder(t, "o1", alice)
-		if _, err := repo.PlaceOrder(t.Context(), "t1", repository.IdempotencyKey{Scoped: "p1", Fingerprint: "f"}, created(o)); err != nil {
+		if _, err := repo.PlaceOrder(
+			t.Context(),
+			"t1",
+			repository.IdempotencyKey{Scoped: "p1", Fingerprint: "f"},
+			created(o),
+		); err != nil {
 			t.Fatal(err)
 		}
 		pay := func(o *domain.Order) error { return o.MoveTo(domain.OrderPaid) }
-		if _, err := repo.UpdateOrder(t.Context(), repository.IdempotencyKey{Scoped: "x", Fingerprint: "o1"}, refTo(o), pay); err != nil {
+		if _, err := repo.UpdateOrder(
+			t.Context(),
+			repository.IdempotencyKey{Scoped: "x", Fingerprint: "o1"},
+			refTo(o),
+			pay,
+		); err != nil {
 			t.Fatal(err)
 		}
 		key := repository.IdempotencyKey{Scoped: "c2", Fingerprint: "o1"}
 		runs := 0
 		for range 2 { // the rule runs both times: the failure recorded nothing
-			_, err := repo.UpdateOrder(t.Context(), key, refTo(o), func(o *domain.Order) error { runs++; return cancel(o) })
+			_, err := repo.UpdateOrder(
+				t.Context(),
+				key,
+				refTo(o),
+				func(o *domain.Order) error { runs++; return cancel(o) },
+			)
 			if !errors.Is(err, domain.ErrInvalidTransition) {
 				t.Fatalf("got %v", err)
 			}

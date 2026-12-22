@@ -2,11 +2,15 @@ package grpcapi
 
 import (
 	"context"
+	"errors"
 
 	ordersv1 "github.com/yourorg/contracts/gen/orders/v1"
-	"github.com/yourorg/orders/internal/adapter/inbound/auth"
 	"github.com/yourorg/orders/internal/port/inbound/commands"
+	"github.com/yourorg/orders/pkg/auth"
+	"github.com/yourorg/orders/pkg/grpcserver"
 )
+
+var errNoIdentity = errors.New("grpcapi: no verified identity in context")
 
 // orderServer embeds Unimplemented so that the build keeps working when the
 // proto gains an RPC; the policy test then fails until the RPC has a rule.
@@ -15,7 +19,10 @@ type orderServer struct {
 	orders commands.OrderCommands
 }
 
-func (s orderServer) PlaceOrder(ctx context.Context, req *ordersv1.PlaceOrderRequest) (*ordersv1.PlaceOrderResponse, error) {
+func (s orderServer) PlaceOrder(
+	ctx context.Context,
+	req *ordersv1.PlaceOrderRequest,
+) (*ordersv1.PlaceOrderResponse, error) {
 	id, ok := auth.FromContext(ctx)
 	if !ok {
 		return nil, errNoIdentity
@@ -30,13 +37,16 @@ func (s orderServer) PlaceOrder(ctx context.Context, req *ordersv1.PlaceOrderReq
 		return nil, err
 	}
 	return &ordersv1.PlaceOrderResponse{
-		Meta:    responseMeta(req.GetMeta()),
+		Meta:    grpcserver.ResponseMeta(req.GetMeta()),
 		OrderId: res.OrderID,
-		Status:  toProtoStatus(res.Status),
+		Status:  ProtoStatus(res.Status),
 	}, nil
 }
 
-func (s orderServer) CancelOrder(ctx context.Context, req *ordersv1.CancelOrderRequest) (*ordersv1.CancelOrderResponse, error) {
+func (s orderServer) CancelOrder(
+	ctx context.Context,
+	req *ordersv1.CancelOrderRequest,
+) (*ordersv1.CancelOrderResponse, error) {
 	id, ok := auth.FromContext(ctx)
 	if !ok {
 		return nil, errNoIdentity
@@ -51,9 +61,9 @@ func (s orderServer) CancelOrder(ctx context.Context, req *ordersv1.CancelOrderR
 		return nil, err
 	}
 	return &ordersv1.CancelOrderResponse{
-		Meta:    responseMeta(req.GetMeta()),
+		Meta:    grpcserver.ResponseMeta(req.GetMeta()),
 		OrderId: res.OrderID,
-		Status:  toProtoStatus(res.Status),
+		Status:  ProtoStatus(res.Status),
 	}, nil
 }
 
@@ -70,7 +80,7 @@ func (s orderServer) GetOrder(ctx context.Context, req *ordersv1.GetOrderRequest
 	if err != nil {
 		return nil, err
 	}
-	return &ordersv1.GetOrderResponse{Meta: responseMeta(req.GetMeta()), Order: toProtoOrder(res.Order)}, nil
+	return &ordersv1.GetOrderResponse{Meta: grpcserver.ResponseMeta(req.GetMeta()), Order: toProtoOrder(res.Order)}, nil
 }
 
 func toCommandItems(items []*ordersv1.OrderItem) []commands.OrderItem {
@@ -86,10 +96,10 @@ func toProtoOrder(o commands.Order) *ordersv1.Order {
 	for i, it := range o.Items {
 		items[i] = &ordersv1.OrderItem{Sku: it.SKU, Quantity: it.Quantity}
 	}
-	return &ordersv1.Order{OrderId: o.OrderID, Status: toProtoStatus(o.Status), Items: items}
+	return &ordersv1.Order{OrderId: o.OrderID, Status: ProtoStatus(o.Status), Items: items}
 }
 
-func toProtoStatus(s string) ordersv1.OrderStatus {
+func ProtoStatus(s string) ordersv1.OrderStatus {
 	switch s {
 	case "PLACED":
 		return ordersv1.OrderStatus_ORDER_STATUS_PLACED

@@ -2,27 +2,30 @@ package application
 
 import (
 	"context"
-	"fmt"
+	"log/slog"
 	"slices"
 
-	"github.com/MicahParks/keyfunc/v3"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/yourorg/orders/configs"
-	"github.com/yourorg/orders/internal/adapter/inbound/auth"
 	"github.com/yourorg/orders/internal/adapter/inbound/grpcapi"
 	"github.com/yourorg/orders/internal/adapter/inbound/httpapi"
 	"github.com/yourorg/orders/internal/adapter/outbound/postgres"
 	"github.com/yourorg/orders/internal/service"
+	"github.com/yourorg/orders/pkg/auth"
+	"github.com/yourorg/orders/pkg/idempotency"
+	"github.com/yourorg/orders/pkg/jobs"
+	"github.com/yourorg/orders/pkg/pgdb"
 )
 
 type App struct {
-	servers []server
-	closers []func() // released in reverse order once every server stopped
+	components []component
+	closers    []func() // released in reverse order once every component stopped
 }
 
-// server runs until ctx ends, then drains and returns.
-type server interface {
+// component runs until ctx ends, then drains and returns.
+type component interface {
 	Run(ctx context.Context) error
 }
 
@@ -40,33 +43,36 @@ func New(ctx context.Context) (_ *App, err error) {
 		}
 	}()
 
-	pool, err := postgres.NewPool(ctx, cfg.DB)
+	pool, err := pgdb.NewPool(ctx, cfg.DB)
 	if err != nil {
 		return nil, err
 	}
 	a.closers = append(a.closers, pool.Close)
 
-	verifier, err := newVerifier(ctx, cfg.Auth)
+	// Replace this if your platform proves identity another way, such as mTLS
+	// or a gateway-signed assertion.
+	verifier, err := auth.NewJWKSVerifier(ctx, cfg.Auth.Issuer, cfg.Auth.Audience, cfg.Auth.JWKSURL)
 	if err != nil {
 		return nil, err
 	}
 
 	orders := service.NewOrderService(postgres.NewOrderRepository(pool), service.NewID)
 	// This example exposes both transports. Wire only the ones your service has.
-	a.servers = []server{
+	a.components = []component{
 		grpcapi.NewServer(cfg.GRPC, cfg.Shutdown, verifier, orders),
 		httpapi.NewServer(cfg.HTTP, cfg.Shutdown, verifier, orders),
+		jobs.NewScheduler(jobs.NewPostgresClaimer(pool), deleteOldKeys(pool, cfg.Retention)),
 	}
 	return a, nil
 }
 
-// Run runs every server until ctx ends or one fails, waits for all of them
+// Run runs every component until ctx ends or one fails, waits for all of them
 // to drain, then releases the dependencies. It returns the first failure.
 func (a *App) Run(ctx context.Context) error {
 	defer a.release()
 	g, ctx := errgroup.WithContext(ctx)
-	for _, s := range a.servers {
-		g.Go(func() error { return s.Run(ctx) })
+	for _, c := range a.components {
+		g.Go(func() error { return c.Run(ctx) })
 	}
 	return g.Wait()
 }
@@ -77,17 +83,19 @@ func (a *App) release() {
 	}
 }
 
-// newVerifier is the deployment-specific part: replace it if your platform
-// proves identity another way, such as mTLS or a gateway-signed assertion.
-func newVerifier(ctx context.Context, cfg configs.Auth) (*auth.JWTVerifier, error) {
-	// By default keyfunc starts even when the first key fetch fails, and every
-	// request would then fail as unauthenticated. Fail startup instead.
-	failFast := false
-	keys, err := keyfunc.NewDefaultOverrideCtx(ctx, []string{cfg.JWKSURL}, keyfunc.Override{
-		NoErrorReturnFirstHTTPReq: &failFast,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("load token signing keys: %w", err)
+// deleteBatch keeps each delete short.
+const deleteBatch = 1000
+
+func deleteOldKeys(pool *pgxpool.Pool, r configs.Retention) jobs.Job {
+	return jobs.Job{
+		Name:  "delete-old-idempotency-keys",
+		Every: r.CleanupEvery,
+		Run: func(ctx context.Context) error {
+			deleted, err := idempotency.Prune(ctx, pool, r.IdempotencyKeys, deleteBatch)
+			if deleted > 0 {
+				slog.InfoContext(ctx, "deleted old idempotency keys", "count", deleted)
+			}
+			return err
+		},
 	}
-	return auth.NewJWTVerifier(cfg.Issuer, cfg.Audience, keys.Keyfunc), nil
 }

@@ -24,7 +24,7 @@ The streams are the platform's. The service creates or updates its durable consu
 
 ## The mail provider's API
 
-The service uses one provider. This is the API as the adapter in `internal/adapter/outbound/mailclient` uses it; a real provider's API differs, and its adapter translates. `POST {MAIL_BASE_URL}/v1/messages` with the API key as a bearer token, the delivery key as `Idempotency-Key`, and `{"to", "template", "params"}` as JSON. The adapter follows no redirect. It reads the answer like this, and [events.md](events.md#dead-letters) says which reasons are retried:
+The service uses one provider. This is the API as `pkg/mailapi` calls it for the adapter in `internal/adapter/outbound/mailclient`; a real provider's API differs, and its adapter translates. `POST {MAIL_BASE_URL}/v1/messages` with the API key as a bearer token, the delivery key as `Idempotency-Key`, and `{"to", "template", "params"}` as JSON. The client follows no redirect. It reads the answer like this, and [events.md](events.md#dead-letters) says which reasons are retried:
 
 | Provider answer | Reason |
 |---|---|
@@ -83,10 +83,10 @@ JSON lines on standard output. A successful delivery is not logged. Lines about 
 
 | Message | Level | Fields | When |
 |---|---|---|---|
-| `delivery failed, will retry` | WARN, or ERROR for `INTERNAL` | `reason`, `retry_in`, `error` | an attempt failed and the event will be tried again |
-| `notification dead-lettered` | ERROR | `reason`, `error` | the event was copied to the dead-letter subject |
+| `message failed, will retry` | WARN, or ERROR for `INTERNAL` | `reason`, `retry_in`, `error` | an attempt failed and the event will be tried again |
+| `message dead-lettered` | ERROR | `reason`, `error` | the event was copied to the dead-letter subject |
 | `dead-letter publish failed, will retry` | WARN | `reason`, `error`, `publish_error` | the copy failed, so the event stays |
-| `panic while delivering` | ERROR | `panic_type`, `stack`, and `panic` only for a runtime error | a panic, handled like any failure. Any other panic value may hold the recipient or the parameters, so it is never logged. |
+| `handler panic` | ERROR | `panic_type`, `stack`, and `panic` only for a runtime error | a panic, handled like any failure. Any other panic value may hold the recipient or the parameters, so it is never logged. |
 | `ack failed`, `nak failed`, `term failed` | WARN | `error`, `nak_error` or `term_error` | the broker missed an answer; the event returns after `CONSUMER_ACK_WAIT` |
 | `fetch failed` | WARN | `error` | fetching failed while the client reconnects |
 | `message without metadata` | ERROR | `error` | a message that did not come from JetStream: a bug |
@@ -102,7 +102,7 @@ JSON lines on standard output. A successful delivery is not logged. Lines about 
 | Dead letters with `UNAVAILABLE` | A provider outage longer than the retries, which wait about two minutes in all with the defaults | Check the provider's status, then [recover the dead letters](#dead-letter-recovery). To ride out longer outages, raise `CONSUMER_MAX_ATTEMPTS`: startup checks that the retries still end inside the provider's idempotency window. |
 | Dead letters with `OUTCOME_UNKNOWN` | A repeat came too late for the provider to recognize: a recovery after the window, downtime of the service or the broker longer than it, or a change of `MAIL_PROVIDER` | Ask the provider about each key, then [recover](#dead-letter-recovery) the ones it never sent. |
 | Dead letters with `ATTEMPTS_EXHAUSTED`, and `dead-letter publish failed` warnings before them | The dead-letter stream was missing or unavailable when the last attempt failed | Make sure the platform's dead-letter stream stores `CONSUMER_DEAD_SUBJECT`, then handle each as the last attempt's reason in its log lines says. |
-| `delivery failed, will retry` at ERROR with `mail provider answered 401` or `403` | A wrong or revoked `MAIL_API_KEY` | Fix the key and restart. The events that ran out of attempts are dead letters with `INTERNAL`: recover them. |
+| `message failed, will retry` at ERROR with `mail provider answered 401` or `403` | A wrong or revoked `MAIL_API_KEY` | Fix the key and restart. The events that ran out of attempts are dead letters with `INTERNAL`: recover them. |
 | Dead letters with `MESSAGE_REJECTED` | A template the provider does not have, or a recipient it refuses | Fix it at the provider or in the producer, then recover. |
 | Dead letters with an `INVALID_` reason or `MALFORMED_EVENT` | A producer publishes events that break the contract | Tell the producer's owners, with the dead letter. |
 | `DELIVERY_IN_PROGRESS` retries for one event | A worker died while it held the claim | Nothing: the lease frees it within `DELIVERY_LEASE`. |

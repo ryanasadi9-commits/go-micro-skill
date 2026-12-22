@@ -13,7 +13,7 @@ Orders, their items and the idempotency keys live in one PostgreSQL database. A 
 ## Consequences
 
 - A retry can never duplicate a change, and two concurrent requests with one key wait for each other instead of racing.
-- The key table grows with every keyed request until a cleanup job exists ([operations](../operations.md#idempotency-key-retention)).
+- The key table gets a row per keyed request, so a periodic job deletes old keys, and a retry is safe only within that window ([operations](../operations.md#idempotency-key-retention)).
 - Tests need a real PostgreSQL. `repositorytest.OrderRepository` states the guarantee as a suite, and the in-memory `Memory` passes it for tests that need no database.
 
 ## What would change it

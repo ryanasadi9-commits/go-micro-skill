@@ -6,12 +6,13 @@ Where a change goes, which tests guide it, and which contracts and pages to upda
 
 | Change | Packages | Tests that guide it |
 |---|---|---|
-| A rule about events, such as a new field or limit | `internal/domain`, the `event` type in `adapter/inbound/consumer` | `domain/notification_test.go`; `consumer/asyncapi_test.go` until `api/asyncapi.yaml` shows it; `application/docs_test.go` until [events.md](events.md#limits) does |
-| A step of the delivery | `internal/service` | `service/notification_test.go` |
-| Retries and dead letters | `adapter/inbound/consumer` | `consumer/consumer_test.go`; `consumer/asyncapi_test.go` checks the reasons table |
+| A rule about events, such as a new field or limit | `internal/domain`, `consumer.Event` in `adapter/inbound/consumer` | `domain/test/notification_test.go`; `consumer/test/asyncapi_test.go` until `api/asyncapi.yaml` shows it; `application/test/docs_test.go` until [events.md](events.md#limits) does |
+| A step of the delivery | `internal/service` | `service/test/notification_test.go` |
+| Retries and dead letters | `pkg/jetconsumer` | `jetconsumer/test/consumer_test.go`; `consumer/test/asyncapi_test.go` checks the reasons table |
+| How the provider's API is called | `pkg/mailapi` | `mailapi/test/client_test.go`; `mailclient/test/docs_test.go` checks the answers table |
 | Another store for the records | a new package under `adapter/outbound`, `internal/application`, `configs` | `repositorytest.DeliveryRepository`, run against the new adapter |
 | Another mail provider | the same, implementing `client.MailClient` | `clienttest.MailClient`, run against a stub of the provider's API |
-| A new setting | `configs`, the code that uses it | `configs/config_test.go` until [operations.md](operations.md#configuration) lists it |
+| A new setting | `configs`, the code that uses it | `configs/test/config_test.go` until [operations.md](operations.md#configuration) lists it |
 
 A change that needs edits outside these packages changes a guarantee: say so in the change description, and update the port, its contract suite and the docs on purpose.
 

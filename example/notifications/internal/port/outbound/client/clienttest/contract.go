@@ -83,7 +83,13 @@ func MailClient(t *testing.T, newClient func(t *testing.T) (client.MailClient, P
 
 func notification(t *testing.T, eventID string) domain.Notification {
 	t.Helper()
-	n := domain.Notification{TenantID: "t1", EventID: eventID, To: "ana@example.com", Template: "order_shipped", Params: map[string]string{"order_id": "o-1"}}
+	n := domain.Notification{
+		TenantID: "t1",
+		EventID:  eventID,
+		To:       "ana@example.com",
+		Template: "order_shipped",
+		Params:   map[string]string{"order_id": "o-1"},
+	}
 	if err := n.Check(); err != nil {
 		t.Fatal(err)
 	}

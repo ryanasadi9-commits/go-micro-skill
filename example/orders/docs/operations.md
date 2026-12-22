@@ -29,38 +29,40 @@ erDiagram
         jsonb result
         timestamptz created_at
     }
+    job_runs {
+        text name PK
+        timestamptz started_at
+    }
 ```
 
 - **orders** holds one row per order. `tenant_id` leads the primary key, as it leads every key, so one tenant's rows can never point at another's. `orders_status_check` allows only PLACED, PAID and CANCELLED.
 - **order_items** holds the items, numbered by `position` in the order they were placed. Its foreign key on `(tenant_id, order_id)` keeps items with their order, and `order_items_quantity_check` keeps quantities positive. The other item rules live in the domain, because they may change.
 - **idempotency_keys** holds one row per claimed key: the fingerprint of the request and, once the transaction commits, the outcome as JSON. The index on `created_at` serves batched deletion.
-- The tables have no other indexes: every query reads by primary key.
+- **job_runs** holds one row per periodic job: when its last run started. A replica runs a job only if it can move that time forward by the job's period.
+- The tables have no other indexes: every request reads by primary key.
 
 A PostgreSQL test compares this diagram with the schema that the migrations create.
 
 ### Migrations
 
-- `migrations/postgres/` holds the schema as numbered golang-migrate files, such as `000001_create_orders.up.sql`. A migration that has run anywhere never changes: fix forward with a new file.
+- `migrations/postgres/` holds the schema as numbered golang-migrate files, such as `000001_create_orders.up.sql` and `000002_create_job_runs.up.sql`. A migration that has run anywhere never changes: fix forward with a new file.
 - The service does not migrate at startup. Apply migrations before deploying the code that needs them, for example with `migrate -path migrations/postgres -database "$DB_URL" up`.
 - Each migration must keep the running release working: expand first, deploy, and contract in a later release.
 - The `.down.sql` files are for development and tests. `000001` drops every table: never run it in production.
 
+### Retention
+
+| Table | What bounds it |
+|---|---|
+| `idempotency_keys` | Every `CLEANUP_INTERVAL`, one replica deletes the keys older than `IDEMPOTENCY_RETENTION`, 1000 rows at a time, so no delete holds locks for long. |
+| `job_runs` | One row per job. |
+| `orders`, `order_items` | **Limitation:** kept forever. There is no archive or deletion. |
+
 ### Idempotency key retention
 
-- **Limitation:** nothing deletes keys yet, so the table grows with every Place and Cancel, and a retry with an old key replays forever.
-- **Proposed:** delete keys older than the clients' longest retry window, in small batches, from a scheduled job:
+A retry that arrives after its key is deleted runs as a new request: it places a second order. Keep the window longer than any client's longest retry, and treat shortening it as a contract change. `TestPruneDeletesOnlyOldKeysInBatches` covers the deletion.
 
-  ```sql
-  DELETE FROM idempotency_keys
-   WHERE (tenant_id, scoped_key) IN (
-         SELECT tenant_id, scoped_key FROM idempotency_keys
-          WHERE created_at < now() - interval '7 days'
-          ORDER BY created_at
-          LIMIT 1000);
-  ```
-
-  Pick the window with the clients, and announce a change to it as a contract change: a retry that arrives after its key is deleted places a second order.
-- Orders are kept forever. There is no archive or deletion.
+The schedule of the job lives in `job_runs`, so adding replicas or restarting them does not run it more often: `TestPostgresClaimerAdmitsOneReplicaPerPeriod` and `TestAJobRunsOncePerPeriodAcrossReplicas`.
 
 ## Configuration
 
@@ -93,8 +95,10 @@ The service reads environment variables once, at startup. An empty value counts 
 | `HTTP_MAX_BODY_BYTES` | `1048576` | Largest request body, 1 MiB. |
 | `SHUTDOWN_DRAIN_DELAY` | `5s` | How long the servers keep serving after reporting not ready. |
 | `SHUTDOWN_TIMEOUT` | `20s` | How long the drain may take before the remaining calls are cut off. |
+| `IDEMPOTENCY_RETENTION` | `168h` | How long an idempotency key is kept, 7 days. Longer than any client retries. |
+| `CLEANUP_INTERVAL` | `1h` | How often old keys are deleted, by one replica. |
 
-`configs/config_test.go` checks this table against the code: every variable, every default, and which variables are required or secret.
+`configs/test/config_test.go` checks this table against the code: every variable, every default, and which variables are required or secret.
 
 ### Secrets
 
@@ -107,7 +111,7 @@ The service reads environment variables once, at startup. An empty value counts 
 1. Load and validate the configuration.
 2. Open the database pool and check, with one query, that the session limits are in force.
 3. Fetch the issuer's signing keys.
-4. Start the gRPC and HTTP servers. Each reports ready once it serves: `/readyz` answers 204, and the gRPC health service reports `SERVING`.
+4. Start the job scheduler and the gRPC and HTTP servers. Each server reports ready once it serves: `/readyz` answers 204, and the gRPC health service reports `SERVING`.
 
 Readiness does not watch the database afterwards: during a database outage the service stays ready and answers `UNAVAILABLE`. `/livez` answers 204 while the process runs.
 
@@ -116,7 +120,7 @@ Readiness does not watch the database afterwards: during a database outage the s
 1. `/readyz` answers 503 and gRPC health reports `NOT_SERVING`.
 2. The servers keep serving for `SHUTDOWN_DRAIN_DELAY`, so load balancers stop sending traffic.
 3. Open gRPC streams end with `SERVER_DRAINING`. The servers stop accepting work and wait up to `SHUTDOWN_TIMEOUT` for the requests in flight.
-4. Requests still running then are cut off, the pool closes and the process exits.
+4. Requests still running then are cut off, a job in hand is canceled, to run again in its next period, the pool closes and the process exits.
 
 `SHUTDOWN_DRAIN_DELAY` plus `SHUTDOWN_TIMEOUT` (25 s by default) must fit in the platform's termination grace period, such as Kubernetes' `terminationGracePeriodSeconds` (30 s by default). A second signal stops the process at once.
 
@@ -130,6 +134,8 @@ Logs are JSON lines on standard output. Successful requests are not logged.
 | `rpc failed` | a gRPC call failed | `rpc`, `code`, `duration`, `request_id` when the caller sent a valid one, `reason`; `error` for server-side failures |
 | `handler panic` | a handler panicked; the caller got a 500 or `INTERNAL` | `route` or the method, `panic_type`, `stack`, and the value for runtime errors only |
 | `rollback failed` | a rollback failed on a connection that was still open | `error` |
+| `deleted old idempotency keys` | a cleanup run deleted keys | `count` |
+| `job claim failed`, `job failed` | a periodic job could not read its schedule, or its run failed; it is tried again | `job`, `error` |
 | `orders stopped` | the process is exiting because startup or a server failed | `error` |
 
 Client errors log at Info, timeouts at Warn and server errors at Error. A failed `SERVER_DRAINING` stream logs at Info.

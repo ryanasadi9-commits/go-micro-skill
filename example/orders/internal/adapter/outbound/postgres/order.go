@@ -11,6 +11,8 @@ import (
 
 	"github.com/yourorg/orders/internal/domain"
 	"github.com/yourorg/orders/internal/port/outbound/repository"
+	"github.com/yourorg/orders/pkg/idempotency"
+	"github.com/yourorg/orders/pkg/pgdb"
 )
 
 type OrderRepository struct {
@@ -41,7 +43,7 @@ SELECT o.id, o.tenant_id, o.customer_id, o.status,
 func (r *OrderRepository) GetOrder(ctx context.Context, ref repository.OrderRef) (*domain.Order, error) {
 	o, err := scanOrder(r.pool.QueryRow(ctx, selectOrder, ref.TenantID, ref.CustomerID, ref.OrderID))
 	if err != nil {
-		return nil, classify(err)
+		return nil, pgdb.Classify(err)
 	}
 	return o, nil
 }
@@ -49,12 +51,13 @@ func (r *OrderRepository) GetOrder(ctx context.Context, ref repository.OrderRef)
 func (r *OrderRepository) PlaceOrder(ctx context.Context, tenantID string, key repository.IdempotencyKey,
 	create func() (*domain.Order, error)) (repository.OrderOutcome, error) {
 	var out repository.OrderOutcome
-	err := inTx(ctx, r.pool, func(tx pgx.Tx) error {
-		saved, claimed, err := claimKey(ctx, tx, tenantID, key)
+	claimed := idempotency.Key{TenantID: tenantID, Scoped: key.Scoped, Fingerprint: key.Fingerprint}
+	err := pgdb.InTx(ctx, r.pool, func(tx pgx.Tx) error {
+		saved, fresh, err := claim(ctx, tx, claimed)
 		if err != nil {
 			return err
 		}
-		if !claimed {
+		if !fresh {
 			out, err = decodeOutcome(saved)
 			return err
 		}
@@ -69,7 +72,7 @@ func (r *OrderRepository) PlaceOrder(ctx context.Context, tenantID string, key r
 			return err
 		}
 		out = repository.OrderOutcome{OrderID: o.ID(), Status: o.Status()}
-		return completeKey(ctx, tx, tenantID, key, toOutcomeJSON(out))
+		return idempotency.Complete(ctx, tx, claimed, toOutcomeJSON(out))
 	})
 	if err != nil {
 		return repository.OrderOutcome{}, err
@@ -82,12 +85,13 @@ func (r *OrderRepository) PlaceOrder(ctx context.Context, tenantID string, key r
 func (r *OrderRepository) UpdateOrder(ctx context.Context, key repository.IdempotencyKey, ref repository.OrderRef,
 	update func(*domain.Order) error) (repository.OrderOutcome, error) {
 	var out repository.OrderOutcome
-	err := inTx(ctx, r.pool, func(tx pgx.Tx) error {
-		saved, claimed, err := claimKey(ctx, tx, ref.TenantID, key)
+	claimed := idempotency.Key{TenantID: ref.TenantID, Scoped: key.Scoped, Fingerprint: key.Fingerprint}
+	err := pgdb.InTx(ctx, r.pool, func(tx pgx.Tx) error {
+		saved, fresh, err := claim(ctx, tx, claimed)
 		if err != nil {
 			return err
 		}
-		if !claimed {
+		if !fresh {
 			out, err = decodeOutcome(saved)
 			return err
 		}
@@ -105,12 +109,21 @@ func (r *OrderRepository) UpdateOrder(ctx context.Context, key repository.Idempo
 			return fmt.Errorf("update order: %w", err)
 		}
 		out = repository.OrderOutcome{OrderID: o.ID(), Status: o.Status()}
-		return completeKey(ctx, tx, ref.TenantID, key, toOutcomeJSON(out))
+		return idempotency.Complete(ctx, tx, claimed, toOutcomeJSON(out))
 	})
 	if err != nil {
 		return repository.OrderOutcome{}, err
 	}
 	return out, nil
+}
+
+// claim reports a reused key in the domain's terms.
+func claim(ctx context.Context, tx pgx.Tx, key idempotency.Key) (saved []byte, fresh bool, err error) {
+	saved, fresh, err = idempotency.Claim(ctx, tx, key)
+	if errors.Is(err, idempotency.ErrKeyReused) {
+		return nil, false, domain.ErrIdempotencyKeyReused
+	}
+	return saved, fresh, err
 }
 
 func insertOrder(ctx context.Context, tx pgx.Tx, o *domain.Order) error {

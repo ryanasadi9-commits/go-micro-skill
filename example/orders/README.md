@@ -1,6 +1,6 @@
 # orders
 
-The orders service lets a customer place an order, cancel it while it is still placed, and read it back. It serves these three use cases over HTTP and gRPC, and keeps orders and idempotency keys in PostgreSQL. A retry with the same idempotency key never places or cancels twice.
+The orders service lets a customer place an order, cancel it while it is still placed, and read it back. It serves these three use cases over HTTP and gRPC, and keeps orders and idempotency keys in PostgreSQL. A retry with the same idempotency key, within 7 days, never places or cancels twice.
 
 ## Boundaries
 
@@ -48,7 +48,7 @@ You need Go 1.26 or later, a PostgreSQL database and an issuer that can mint tok
 go test ./...
 ```
 
-runs the unit, adapter and documentation tests. The PostgreSQL tests skip unless `DB_TEST_URL` names a database they may write to; each test creates and drops its own schema:
+runs the unit, adapter and documentation tests, which live in a `test/` folder beside the code they cover. The PostgreSQL tests need `DB_TEST_URL` to name a database they may write to, and each creates and drops its own schema. Without it they fail; `go test -short ./...` leaves them out:
 
 ```sh
 DB_TEST_URL='postgres://postgres@localhost:5432/postgres?sslmode=disable' go test ./...

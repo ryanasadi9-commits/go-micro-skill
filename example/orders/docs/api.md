@@ -103,7 +103,7 @@ Place and Cancel are safe to retry with the same idempotency key. The key is sco
 - **The same key with a different request** fails with `IDEMPOTENCY_KEY_REUSED`. For Place, the request is the list of items in its order; for Cancel, the order ID.
 - **Two concurrent requests with one key** create one order. The second waits for the first, up to `DB_LOCK_TIMEOUT`, then returns its outcome or `CONCURRENT_UPDATE`.
 - Get is a read: retry it freely.
-- **Limitation:** keys are kept until someone deletes them. The service has no cleanup job yet, so a retry works for as long as the key is stored. [operations.md](operations.md#idempotency-key-retention) has the details.
+- **A retry has a time limit.** Keys are kept for `IDEMPOTENCY_RETENTION`, 7 days by default, and then deleted. A retry that arrives later runs as a new request, so give up long before that ([operations.md](operations.md#idempotency-key-retention)).
 
 Retry with exponential backoff and jitter, starting around 100 ms, and give up after a few attempts or when your own deadline passes. Retry only `CONCURRENT_UPDATE`, `UNAVAILABLE`, 500, 503, 504 and lost responses.
 

@@ -15,6 +15,7 @@ import (
 
 	"github.com/yourorg/thumbnails/internal/domain"
 	"github.com/yourorg/thumbnails/internal/port/inbound/commands"
+	"github.com/yourorg/thumbnails/pkg/imaging"
 )
 
 var _ commands.ThumbnailCommands = (*ThumbnailService)(nil)
@@ -38,7 +39,10 @@ func NewThumbnailService(maxJobs int, maxWait time.Duration) *ThumbnailService {
 // image, and checks the image's dimensions before it decodes the pixels:
 // each step bounds the cost of the next. Decoding cannot be interrupted, so
 // ctx is checked before it and between the bands of the shrink.
-func (s *ThumbnailService) MakeThumbnail(ctx context.Context, cmd commands.MakeThumbnailCommand) (commands.MakeThumbnailResult, error) {
+func (s *ThumbnailService) MakeThumbnail(
+	ctx context.Context,
+	cmd commands.MakeThumbnailCommand,
+) (commands.MakeThumbnailResult, error) {
 	box, err := domain.NewBox(cmd.Width, cmd.Height)
 	if err != nil {
 		return commands.MakeThumbnailResult{}, err
@@ -72,7 +76,7 @@ func (s *ThumbnailService) MakeThumbnail(ctx context.Context, cmd commands.MakeT
 		return commands.MakeThumbnailResult{}, decodeError(err)
 	}
 	w, h := box.Fit(src.Bounds().Dx(), src.Bounds().Dy())
-	thumb, err := shrink(ctx, src, w, h)
+	thumb, err := imaging.Shrink(ctx, src, w, h)
 	if err != nil {
 		return commands.MakeThumbnailResult{}, err
 	}

@@ -7,35 +7,15 @@ import (
 	"time"
 
 	"github.com/yourorg/common/config"
+	"github.com/yourorg/notifications/pkg/jetconsumer"
+	"github.com/yourorg/notifications/pkg/natsconn"
 )
 
 type Config struct {
-	NATS     NATS
-	Consumer Consumer
+	NATS     natsconn.Config
+	Consumer jetconsumer.Config
 	Mail     Mail
 	Delivery Delivery
-}
-
-type NATS struct {
-	URL       string `env:"NATS_URL"`
-	CredsFile string `env:"NATS_CREDS_FILE"` // optional; the file holds the credentials, its path is no secret
-}
-
-// Consumer settings must fit the platform: AckWait outlasts an attempt, because
-// the broker redelivers a message that is not acknowledged within it, and the
-// termination grace period exceeds HandleTimeout, because shutdown waits for the
-// messages in hand.
-type Consumer struct {
-	Stream        string        `env:"CONSUMER_STREAM"`
-	Durable       string        `env:"CONSUMER_DURABLE"`
-	Subject       string        `env:"CONSUMER_SUBJECT"`
-	DeadSubject   string        `env:"CONSUMER_DEAD_SUBJECT"`
-	Workers       int           `env:"CONSUMER_WORKERS"`
-	AckWait       time.Duration `env:"CONSUMER_ACK_WAIT"`
-	HandleTimeout time.Duration `env:"CONSUMER_HANDLE_TIMEOUT"`
-	MaxAttempts   uint64        `env:"CONSUMER_MAX_ATTEMPTS"`
-	RetryBase     time.Duration `env:"CONSUMER_RETRY_BASE"`
-	RetryMax      time.Duration `env:"CONSUMER_RETRY_MAX"`
 }
 
 type Mail struct {
@@ -122,25 +102,35 @@ func (c Config) validate() error {
 	check(c.Consumer.MaxAttempts <= maxAttempts, "CONSUMER_MAX_ATTEMPTS must be at most 100")
 	check(c.Consumer.RetryBase > 0 && c.Consumer.RetryMax >= c.Consumer.RetryBase,
 		"CONSUMER_RETRY_BASE must be positive and CONSUMER_RETRY_MAX at least CONSUMER_RETRY_BASE")
-	check(c.Consumer.HandleTimeout < c.Consumer.AckWait,
-		"CONSUMER_HANDLE_TIMEOUT must be shorter than CONSUMER_ACK_WAIT, so the broker does not redeliver a message in hand")
+	check(
+		c.Consumer.HandleTimeout < c.Consumer.AckWait,
+		"CONSUMER_HANDLE_TIMEOUT must be shorter than CONSUMER_ACK_WAIT, so the broker does not redeliver a message in hand",
+	)
 	check(validBaseURL(c.Mail.BaseURL), "MAIL_BASE_URL must be an http or https URL")
 	check(c.Mail.Provider != "", "MAIL_PROVIDER is required when MAIL_BASE_URL names no host")
 	check(c.Mail.APIKey != "", "MAIL_API_KEY is required")
-	check(c.Mail.Timeout > 0 && c.Mail.Timeout < c.Consumer.HandleTimeout,
-		"MAIL_TIMEOUT must be positive and shorter than CONSUMER_HANDLE_TIMEOUT, so an attempt can still record or release its claim")
+	check(
+		c.Mail.Timeout > 0 && c.Mail.Timeout < c.Consumer.HandleTimeout,
+		"MAIL_TIMEOUT must be positive and shorter than CONSUMER_HANDLE_TIMEOUT, "+
+			"so an attempt can still record or release its claim",
+	)
 	// An attempt takes at most AckWait (a worker that dies is noticed then)
 	// and waits at most RetryMax before the next one. The service refuses a
 	// send after ResendWithin whatever this says; the check keeps ordinary
 	// retries from reaching that limit.
 	attempt := c.Consumer.AckWait + c.Consumer.RetryMax
-	check(attempt > 0 && c.Consumer.MaxAttempts <= maxAttempts &&
-		time.Duration(c.Consumer.MaxAttempts)*attempt < c.Mail.ResendWithin(),
+	check(
+		attempt > 0 && c.Consumer.MaxAttempts <= maxAttempts &&
+			time.Duration(c.Consumer.MaxAttempts)*attempt < c.Mail.ResendWithin(),
 		"CONSUMER_MAX_ATTEMPTS × (CONSUMER_ACK_WAIT + CONSUMER_RETRY_MAX) must be shorter than MAIL_IDEMPOTENCY_WINDOW "+
-			"less MAIL_TIMEOUT and a minute, so that an event's retries end while the provider still recognizes its key")
+			"less MAIL_TIMEOUT and a minute, so that an event's retries end while the provider still recognizes its key",
+	)
 	check(c.Delivery.Replicas > 0, "DELIVERY_REPLICAS must be positive")
-	check(c.Delivery.Lease >= time.Second && c.Delivery.Lease > c.Consumer.HandleTimeout,
-		"DELIVERY_LEASE must be at least 1s and longer than CONSUMER_HANDLE_TIMEOUT, so no other worker claims a delivery in hand")
+	check(
+		c.Delivery.Lease >= time.Second && c.Delivery.Lease > c.Consumer.HandleTimeout,
+		"DELIVERY_LEASE must be at least 1s and longer than CONSUMER_HANDLE_TIMEOUT, "+
+			"so no other worker claims a delivery in hand",
+	)
 	check(c.Delivery.Retain > c.Delivery.Lease, "DELIVERY_RETAIN must be longer than DELIVERY_LEASE")
 	return errors.Join(problems...)
 }

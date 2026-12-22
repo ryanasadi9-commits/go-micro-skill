@@ -29,7 +29,11 @@ var _ repository.DeliveryRepository = (*DeliveryRepository)(nil)
 // NewDeliveryRepository creates the bucket, or updates its settings. The
 // bucket is this service's own data, like a table: no other service writes
 // it.
-func NewDeliveryRepository(ctx context.Context, js jetstream.JetStream, cfg configs.Delivery) (*DeliveryRepository, error) {
+func NewDeliveryRepository(
+	ctx context.Context,
+	js jetstream.JetStream,
+	cfg configs.Delivery,
+) (*DeliveryRepository, error) {
 	kv, err := js.CreateOrUpdateKeyValue(ctx, jetstream.KeyValueConfig{
 		Bucket:   cfg.Bucket,
 		History:  1,
@@ -47,8 +51,8 @@ func NewDeliveryRepository(ctx context.Context, js jetstream.JetStream, cfg conf
 }
 
 const (
-	statusSending = "SENDING"
-	statusSent    = "SENT"
+	StatusSending = "SENDING"
+	StatusSent    = "SENT"
 )
 
 type entry struct {
@@ -56,9 +60,9 @@ type entry struct {
 	ProviderRef string `json:"provider_ref,omitempty"`
 }
 
-// firstSendSuffix ends the key of a delivery's first send, such as
+// FirstSendSuffix ends the key of a delivery's first send, such as
 // "acme.evt-1.first". IDs exclude '.', so no delivery key ends with it.
-const firstSendSuffix = ".first"
+const FirstSendSuffix = ".first"
 
 type firstSend struct {
 	Provider string    `json:"provider"`
@@ -66,7 +70,12 @@ type firstSend struct {
 }
 
 // Claim relies on Create, which fails while a claim or a record holds the key.
-func (r *DeliveryRepository) Claim(ctx context.Context, key string, lease time.Duration, attempt repository.Attempt) (repository.Claim, error) {
+func (r *DeliveryRepository) Claim(
+	ctx context.Context,
+	key string,
+	lease time.Duration,
+	attempt repository.Attempt,
+) (repository.Claim, error) {
 	revision, err := r.createClaimKey(ctx, key, lease)
 	if err != nil {
 		return repository.Claim{}, err
@@ -82,7 +91,7 @@ func (r *DeliveryRepository) Claim(ctx context.Context, key string, lease time.D
 }
 
 func (r *DeliveryRepository) createClaimKey(ctx context.Context, key string, lease time.Duration) (uint64, error) {
-	value, err := json.Marshal(entry{Status: statusSending})
+	value, err := json.Marshal(entry{Status: StatusSending})
 	if err != nil {
 		return 0, fmt.Errorf("encode claim: %w", err)
 	}
@@ -104,7 +113,7 @@ func (r *DeliveryRepository) createClaimKey(ctx context.Context, key string, lea
 	if err := json.Unmarshal(current.Value(), &e); err != nil {
 		return 0, fmt.Errorf("decode delivery: %w", err)
 	}
-	if e.Status == statusSent {
+	if e.Status == StatusSent {
 		return 0, domain.ErrAlreadyDelivered
 	}
 	return 0, domain.ErrDeliveryInProgress
@@ -112,19 +121,23 @@ func (r *DeliveryRepository) createClaimKey(ctx context.Context, key string, lea
 
 // The first send's key has no TTL of its own, so it outlives claims until the
 // bucket's retention removes it.
-func (r *DeliveryRepository) recordFirstSend(ctx context.Context, key string, attempt repository.Attempt) (repository.Attempt, error) {
+func (r *DeliveryRepository) recordFirstSend(
+	ctx context.Context,
+	key string,
+	attempt repository.Attempt,
+) (repository.Attempt, error) {
 	value, err := json.Marshal(firstSend{Provider: attempt.Provider, Started: attempt.Started.UTC()})
 	if err != nil {
 		return repository.Attempt{}, fmt.Errorf("encode first send: %w", err)
 	}
-	_, err = r.kv.Create(ctx, key+firstSendSuffix, value)
+	_, err = r.kv.Create(ctx, key+FirstSendSuffix, value)
 	if err == nil {
 		return attempt, nil
 	}
 	if !errors.Is(err, jetstream.ErrKeyExists) {
 		return repository.Attempt{}, fmt.Errorf("%w: record first send: %w", errs.ErrUnavailable, err)
 	}
-	current, err := r.kv.Get(ctx, key+firstSendSuffix)
+	current, err := r.kv.Get(ctx, key+FirstSendSuffix)
 	if err != nil { // even not found: an operator deleted it a moment ago, and the retry records anew
 		return repository.Attempt{}, fmt.Errorf("%w: read first send: %w", errs.ErrUnavailable, err)
 	}
@@ -137,7 +150,7 @@ func (r *DeliveryRepository) recordFirstSend(ctx context.Context, key string, at
 
 // Complete succeeds only while the claim is still the key's current revision.
 func (r *DeliveryRepository) Complete(ctx context.Context, c repository.Claim, providerRef string) error {
-	value, err := json.Marshal(entry{Status: statusSent, ProviderRef: providerRef})
+	value, err := json.Marshal(entry{Status: StatusSent, ProviderRef: providerRef})
 	if err != nil {
 		return fmt.Errorf("encode record: %w", err)
 	}

@@ -1,13 +1,11 @@
 package httpapi
 
 import (
-	"errors"
-	"fmt"
-	"io"
 	"net/http"
 	"strconv"
 
 	"github.com/yourorg/thumbnails/internal/port/inbound/commands"
+	"github.com/yourorg/thumbnails/pkg/upload"
 )
 
 type thumbnailHandler struct {
@@ -19,7 +17,7 @@ type thumbnailHandler struct {
 func (h thumbnailHandler) makeThumbnail(w http.ResponseWriter, r *http.Request) error {
 	q := r.URL.Query()
 	res, err := h.thumbnails.MakeThumbnail(r.Context(), commands.MakeThumbnailCommand{
-		Image:  bodyReader{http.MaxBytesReader(w, r.Body, h.maxBody)},
+		Image:  upload.Reader(w, r, h.maxBody),
 		Width:  dimension(q.Get("width")),
 		Height: dimension(q.Get("height")),
 	})
@@ -40,21 +38,4 @@ func dimension(s string) int {
 		return 0
 	}
 	return n
-}
-
-// bodyReader turns the failures of reading a request body into errors the
-// service can act on, because the service knows no HTTP.
-type bodyReader struct{ r io.Reader }
-
-func (b bodyReader) Read(p []byte) (int, error) {
-	n, err := b.r.Read(p)
-	var tooBig *http.MaxBytesError
-	switch {
-	case err == nil || errors.Is(err, io.EOF):
-		return n, err
-	case errors.As(err, &tooBig):
-		return n, errBodyTooLarge
-	default: // the client disconnected or sent too slowly
-		return n, fmt.Errorf("%w: %w", errIncompleteBody, err)
-	}
 }

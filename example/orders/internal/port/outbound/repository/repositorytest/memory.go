@@ -76,7 +76,10 @@ func (m *Memory) GetOrder(_ context.Context, ref repository.OrderRef) (*domain.O
 	return m.find(ref)
 }
 
-func (m *Memory) replay(tenantID string, key repository.IdempotencyKey) (_ repository.OrderOutcome, found bool, _ error) {
+func (m *Memory) replay(
+	tenantID string,
+	key repository.IdempotencyKey,
+) (_ repository.OrderOutcome, found bool, _ error) {
 	r, ok := m.keys[claimKey{tenantID, key.Scoped}]
 	switch {
 	case !ok:
@@ -98,7 +101,11 @@ func (m *Memory) find(ref repository.OrderRef) (*domain.Order, error) {
 }
 
 // save stores o and records its outcome under key, as one step.
-func (m *Memory) save(tenantID string, key repository.IdempotencyKey, o *domain.Order) (repository.OrderOutcome, error) {
+func (m *Memory) save(
+	tenantID string,
+	key repository.IdempotencyKey,
+	o *domain.Order,
+) (repository.OrderOutcome, error) {
 	stored, err := clone(o)
 	if err != nil {
 		return repository.OrderOutcome{}, err
@@ -110,5 +117,10 @@ func (m *Memory) save(tenantID string, key repository.IdempotencyKey, o *domain.
 }
 
 func clone(o *domain.Order) (*domain.Order, error) {
-	return domain.RestoreOrder(o.ID(), domain.Owner{TenantID: o.TenantID(), CustomerID: o.CustomerID()}, o.Status(), o.Items())
+	return domain.RestoreOrder(
+		o.ID(),
+		domain.Owner{TenantID: o.TenantID(), CustomerID: o.CustomerID()},
+		o.Status(),
+		o.Items(),
+	)
 }

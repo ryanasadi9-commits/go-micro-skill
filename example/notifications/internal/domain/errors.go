@@ -42,6 +42,10 @@ var ErrOutcomeUnknown = errs.New(errs.FailedPrecondition, "OUTCOME_UNKNOWN",
 
 var (
 	ErrAlreadyDelivered   = errs.New(errs.AlreadyExists, "ALREADY_DELIVERED", "the notification was already delivered")
-	ErrDeliveryInProgress = errs.New(errs.Unavailable, "DELIVERY_IN_PROGRESS", "another worker is delivering the notification, retry later")
-	ErrClaimLost          = errs.New(errs.Conflict, "CLAIM_LOST", "another worker took the delivery over")
+	ErrDeliveryInProgress = errs.New(
+		errs.Unavailable,
+		"DELIVERY_IN_PROGRESS",
+		"another worker is delivering the notification, retry later",
+	)
+	ErrClaimLost = errs.New(errs.Conflict, "CLAIM_LOST", "another worker took the delivery over")
 )

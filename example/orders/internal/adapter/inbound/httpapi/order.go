@@ -1,30 +1,35 @@
 package httpapi
 
 import (
+	"errors"
 	"net/http"
 
-	"github.com/yourorg/orders/internal/adapter/inbound/auth"
+	"github.com/yourorg/common/httpserver"
 	"github.com/yourorg/orders/internal/port/inbound/commands"
+	"github.com/yourorg/orders/pkg/auth"
+	"github.com/yourorg/orders/pkg/jsonbody"
 )
+
+var errNoIdentity = errors.New("httpapi: no verified identity in context")
 
 type orderHandler struct {
 	orders  commands.OrderCommands
 	maxBody int64
 }
 
-type placeOrderRequest struct {
-	Items []orderItemJSON `json:"items"`
+type PlaceOrderRequest struct {
+	Items []OrderItem `json:"items"`
 }
 
-type orderItemJSON struct {
+type OrderItem struct {
 	SKU      string `json:"sku"`
 	Quantity int32  `json:"quantity"`
 }
 
-type orderJSON struct {
-	OrderID string          `json:"order_id"`
-	Status  string          `json:"status"`
-	Items   []orderItemJSON `json:"items,omitempty"`
+type Order struct {
+	OrderID string      `json:"order_id"`
+	Status  string      `json:"status"`
+	Items   []OrderItem `json:"items,omitempty"`
 }
 
 func (h orderHandler) placeOrder(w http.ResponseWriter, r *http.Request) error {
@@ -32,8 +37,8 @@ func (h orderHandler) placeOrder(w http.ResponseWriter, r *http.Request) error {
 	if !ok {
 		return errNoIdentity
 	}
-	var body placeOrderRequest
-	if err := decodeJSON(w, r, h.maxBody, &body); err != nil {
+	var body PlaceOrderRequest
+	if err := jsonbody.Decode(w, r, h.maxBody, &body); err != nil {
 		return err
 	}
 	items := make([]commands.OrderItem, len(body.Items))
@@ -49,7 +54,7 @@ func (h orderHandler) placeOrder(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusCreated, orderJSON{OrderID: res.OrderID, Status: res.Status})
+	httpserver.WriteJSON(w, http.StatusCreated, Order{OrderID: res.OrderID, Status: res.Status})
 	return nil
 }
 
@@ -67,7 +72,7 @@ func (h orderHandler) cancelOrder(w http.ResponseWriter, r *http.Request) error 
 	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, orderJSON{OrderID: res.OrderID, Status: res.Status})
+	httpserver.WriteJSON(w, http.StatusOK, Order{OrderID: res.OrderID, Status: res.Status})
 	return nil
 }
 
@@ -84,10 +89,10 @@ func (h orderHandler) getOrder(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	items := make([]orderItemJSON, len(res.Order.Items))
+	items := make([]OrderItem, len(res.Order.Items))
 	for i, it := range res.Order.Items {
-		items[i] = orderItemJSON{SKU: it.SKU, Quantity: it.Quantity}
+		items[i] = OrderItem{SKU: it.SKU, Quantity: it.Quantity}
 	}
-	writeJSON(w, http.StatusOK, orderJSON{OrderID: res.Order.OrderID, Status: res.Order.Status, Items: items})
+	httpserver.WriteJSON(w, http.StatusOK, Order{OrderID: res.Order.OrderID, Status: res.Order.Status, Items: items})
 	return nil
 }

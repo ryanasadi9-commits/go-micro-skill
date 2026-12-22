@@ -44,6 +44,10 @@ var (
 	// Internal errors: the caller cannot fix them. Their reasons appear in
 	// logs, never in responses.
 	ErrIdentityRequired = errs.New(errs.Internal, "IDENTITY_REQUIRED", "verified tenant and customer are required")
-	ErrInvalidOrder     = errs.New(errs.Internal, "INVALID_ORDER", "a new order needs a valid id, a tenant and a customer")
-	ErrCorruptOrder     = errs.New(errs.Internal, "CORRUPT_ORDER", "stored order is invalid")
+	ErrInvalidOrder     = errs.New(
+		errs.Internal,
+		"INVALID_ORDER",
+		"a new order needs a valid id, a tenant and a customer",
+	)
+	ErrCorruptOrder = errs.New(errs.Internal, "CORRUPT_ORDER", "stored order is invalid")
 )

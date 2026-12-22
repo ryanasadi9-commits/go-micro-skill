@@ -45,37 +45,56 @@ var classificationByName = map[string]*errs.Error{
 
 // Reasons returns every reason that the module's non-test code declares
 // with errs.New, and every classification of package errs, such as
-// errs.ErrUnavailable, that it uses. The kind and the reason of an errs.New
+// errs.ErrUnavailable, that it uses, including those of the packages it
+// imports from locally replaced modules. The kind and the reason of an errs.New
 // call must be written out, as in errs.New(errs.Invalid, "INVALID_SKU", ...):
 // a reason built at run time cannot be checked, so it fails the test.
 func Reasons(t testing.TB) []Reason {
 	t.Helper()
 	var out []Reason
 	for dir, file := range handWrittenGoFiles(t, Root(t)) {
-		name, ok := importName(file, errsPath)
-		if !ok {
-			continue
-		}
-		ast.Inspect(file, func(n ast.Node) bool {
-			switch n := n.(type) {
-			case *ast.CallExpr:
-				if isSelector(n.Fun, name, "New") {
-					out = append(out, newReason(t, dir, name, n))
-				}
-			case *ast.SelectorExpr:
-				if sentinel := selectedName(n, name); isSentinel(sentinel) {
-					e, known := classificationByName[sentinel]
-					if !known {
-						t.Fatalf("%s uses errs.%s, which doccheck does not know: add it to classificationByName", dir, sentinel)
-					}
-					out = append(out, Reason{Name: e.Reason(), Kind: e.Kind(), Dir: dir})
-				}
-			}
-			return true
-		})
+		out = appendReasons(t, out, dir, file)
 	}
-	slices.SortFunc(out, func(a, b Reason) int { return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Dir, b.Dir)) })
+	for _, shared := range sharedPackages(t) {
+		for file, dir := range packageFiles(t, shared) {
+			out = appendReasons(t, out, dir, file)
+		}
+	}
+	slices.SortFunc(
+		out,
+		func(a, b Reason) int { return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Dir, b.Dir)) },
+	)
 	return slices.Compact(out)
+}
+
+func appendReasons(t testing.TB, out []Reason, dir string, file *ast.File) []Reason {
+	t.Helper()
+	name, ok := importName(file, errsPath)
+	if !ok {
+		return out
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.CallExpr:
+			if isSelector(n.Fun, name, "New") {
+				out = append(out, newReason(t, dir, name, n))
+			}
+		case *ast.SelectorExpr:
+			if sentinel := selectedName(n, name); isSentinel(sentinel) {
+				e, known := classificationByName[sentinel]
+				if !known {
+					t.Fatalf(
+						"%s uses errs.%s, which doccheck does not know: add it to classificationByName",
+						dir,
+						sentinel,
+					)
+				}
+				out = append(out, Reason{Name: e.Reason(), Kind: e.Kind(), Dir: dir})
+			}
+		}
+		return true
+	})
+	return out
 }
 
 func newReason(t testing.TB, dir, errsName string, call *ast.CallExpr) Reason {
@@ -110,26 +129,30 @@ func Consts(t testing.TB, dir string) []Const {
 	var out []Const
 	for _, file := range handWrittenGoFiles(t, filepath.Join(Root(t), filepath.FromSlash(dir))) {
 		for _, decl := range file.Decls {
-			gen, ok := decl.(*ast.GenDecl)
-			if !ok || gen.Tok != token.CONST {
-				continue
+			if gen, ok := decl.(*ast.GenDecl); ok && gen.Tok == token.CONST {
+				out = append(out, constsIn(gen)...)
 			}
-			typ := ""
-			for _, spec := range gen.Specs {
-				vs, ok := spec.(*ast.ValueSpec)
-				if !ok {
-					continue
-				}
-				switch {
-				case vs.Type != nil:
-					typ = typeName(vs.Type)
-				case len(vs.Values) > 0:
-					typ = "" // explicit values without a type start an untyped run
-				}
-				for _, n := range vs.Names {
-					out = append(out, Const{Name: n.Name, Type: typ})
-				}
-			}
+		}
+	}
+	return out
+}
+
+func constsIn(block *ast.GenDecl) []Const {
+	var out []Const
+	typ := ""
+	for _, spec := range block.Specs {
+		vs, ok := spec.(*ast.ValueSpec)
+		if !ok {
+			continue
+		}
+		switch {
+		case vs.Type != nil:
+			typ = typeName(vs.Type)
+		case len(vs.Values) > 0:
+			typ = "" // explicit values without a type start an untyped run
+		}
+		for _, n := range vs.Names {
+			out = append(out, Const{Name: n.Name, Type: typ})
 		}
 	}
 	return out
@@ -142,8 +165,26 @@ func typeName(e ast.Expr) string {
 	return ""
 }
 
+// packageFiles yields the non-test files of the one package in dir, with that
+// directory relative to the module's root.
+func packageFiles(t testing.TB, dir string) iter.Seq2[*ast.File, string] {
+	t.Helper()
+	rel, err := filepath.Rel(Root(t), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel = filepath.ToSlash(rel)
+	return func(yield func(*ast.File, string) bool) {
+		for fileDir, file := range handWrittenGoFiles(t, dir) {
+			if fileDir == rel && !yield(file, rel) {
+				return
+			}
+		}
+	}
+}
+
 // handWrittenGoFiles yields each non-test file under dir with the directory of
-// its package. It skips testdata, hidden directories and nested modules.
+// its package.
 func handWrittenGoFiles(t testing.TB, dir string) iter.Seq2[string, *ast.File] {
 	t.Helper()
 	root := Root(t)
@@ -154,20 +195,11 @@ func handWrittenGoFiles(t testing.TB, dir string) iter.Seq2[string, *ast.File] {
 				return err
 			}
 			if d.IsDir() {
-				if path != dir && (d.Name() == "testdata" || strings.HasPrefix(d.Name(), ".") || hasGoMod(path)) {
-					return filepath.SkipDir
-				}
-				return nil
+				return skipForeignDir(dir, path, d.Name())
 			}
-			if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-				return nil
-			}
-			file, err := parser.ParseFile(fset, path, nil, parser.ParseComments|parser.SkipObjectResolution)
-			if err != nil {
+			file, err := parseHandWritten(fset, path)
+			if err != nil || file == nil {
 				return err
-			}
-			if ast.IsGenerated(file) {
-				return nil
 			}
 			rel, err := filepath.Rel(root, filepath.Dir(path))
 			if err != nil {
@@ -182,6 +214,27 @@ func handWrittenGoFiles(t testing.TB, dir string) iter.Seq2[string, *ast.File] {
 			t.Fatal(err)
 		}
 	}
+}
+
+// skipForeignDir skips testdata, hidden directories and nested modules.
+func skipForeignDir(root, path, name string) error {
+	if path != root && (name == "testdata" || strings.HasPrefix(name, ".") || hasGoMod(path)) {
+		return filepath.SkipDir
+	}
+	return nil
+}
+
+// parseHandWritten returns nil for a test, a generated file or a file that is
+// not Go.
+func parseHandWritten(fset *token.FileSet, path string) (*ast.File, error) {
+	if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+		return nil, nil //nolint:nilnil // no file and no failure
+	}
+	file, err := parser.ParseFile(fset, path, nil, parser.ParseComments|parser.SkipObjectResolution)
+	if err != nil || ast.IsGenerated(file) {
+		return nil, err
+	}
+	return file, nil
 }
 
 func hasGoMod(dir string) bool {

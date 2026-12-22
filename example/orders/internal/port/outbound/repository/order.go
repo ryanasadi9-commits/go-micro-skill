@@ -41,12 +41,22 @@ type OrderOutcome struct {
 type OrderRepository interface {
 	// PlaceOrder claims key in tenantID's scope, then calls create and
 	// inserts the order it returns. It returns create's error unchanged.
-	PlaceOrder(ctx context.Context, tenantID string, key IdempotencyKey, create func() (*domain.Order, error)) (OrderOutcome, error)
+	PlaceOrder(
+		ctx context.Context,
+		tenantID string,
+		key IdempotencyKey,
+		create func() (*domain.Order, error),
+	) (OrderOutcome, error)
 
 	// UpdateOrder locks the order, applies update and saves the result under
 	// key. It fails with domain.ErrOrderNotFound if the order is absent or
 	// belongs to someone else, and returns update's error unchanged.
-	UpdateOrder(ctx context.Context, key IdempotencyKey, ref OrderRef, update func(*domain.Order) error) (OrderOutcome, error)
+	UpdateOrder(
+		ctx context.Context,
+		key IdempotencyKey,
+		ref OrderRef,
+		update func(*domain.Order) error,
+	) (OrderOutcome, error)
 
 	// GetOrder returns the order, or domain.ErrOrderNotFound if it is absent
 	// or belongs to someone else.

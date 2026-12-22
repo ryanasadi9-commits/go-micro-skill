@@ -29,7 +29,10 @@ func NewID() string { return rand.Text() }
 // the caller and the key. The business rules run in create, after the claim, so
 // a retry of a request that succeeded gets the recorded outcome even if a later
 // release has tightened the rules.
-func (s *OrderService) PlaceOrder(ctx context.Context, cmd commands.PlaceOrderCommand) (commands.PlaceOrderResult, error) {
+func (s *OrderService) PlaceOrder(
+	ctx context.Context,
+	cmd commands.PlaceOrderCommand,
+) (commands.PlaceOrderResult, error) {
 	if err := checkIdentity(cmd.TenantID, cmd.CustomerID); err != nil {
 		return commands.PlaceOrderResult{}, err
 	}
@@ -37,7 +40,11 @@ func (s *OrderService) PlaceOrder(ctx context.Context, cmd commands.PlaceOrderCo
 		return commands.PlaceOrderResult{}, err
 	}
 	out, err := s.repo.PlaceOrder(ctx, cmd.TenantID, placeOrderKey(cmd), func() (*domain.Order, error) {
-		return domain.NewOrder(s.newID(), domain.Owner{TenantID: cmd.TenantID, CustomerID: cmd.CustomerID}, toDomainItems(cmd.Items))
+		return domain.NewOrder(
+			s.newID(),
+			domain.Owner{TenantID: cmd.TenantID, CustomerID: cmd.CustomerID},
+			toDomainItems(cmd.Items),
+		)
 	})
 	if err != nil {
 		return commands.PlaceOrderResult{}, err
@@ -45,7 +52,10 @@ func (s *OrderService) PlaceOrder(ctx context.Context, cmd commands.PlaceOrderCo
 	return commands.PlaceOrderResult{OrderID: out.OrderID, Status: string(out.Status)}, nil
 }
 
-func (s *OrderService) CancelOrder(ctx context.Context, cmd commands.CancelOrderCommand) (commands.CancelOrderResult, error) {
+func (s *OrderService) CancelOrder(
+	ctx context.Context,
+	cmd commands.CancelOrderCommand,
+) (commands.CancelOrderResult, error) {
 	if err := checkIdentity(cmd.TenantID, cmd.CustomerID); err != nil {
 		return commands.CancelOrderResult{}, err
 	}

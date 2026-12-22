@@ -271,11 +271,14 @@ flowchart LR
     app --> httpapi[internal/adapter/inbound/httpapi]
     app --> service[internal/service]
     httpapi --> commands[internal/port/inbound/commands]
+    httpapi --> upload[pkg/upload]
     service --> commands
+    service --> imaging[pkg/imaging]
     service --> domain[internal/domain]
 ```
 
 - `internal/domain` holds the rules: the box, the limits, fit, the formats and the business errors.
+- `pkg/imaging` scales pixels and `pkg/upload` reads a request body with errors that say what went wrong. Neither knows anything about thumbnails, so neither imports `internal`. The service may import `pkg/imaging` because it does no I/O. The HTTP server itself is in the shared `common` module.
 - `internal/service` runs a job: slots, decoding, shrinking and encoding, with Go's standard image packages. Decoding and encoding are computation, not a dependency that could change, so there are no outbound ports.
 - `internal/adapter/inbound/httpapi` translates HTTP to the command and back, limits the body and maps errors to status codes.
 - `internal/application` wires them together, and `configs` loads the settings.
@@ -284,7 +287,7 @@ flowchart LR
 
 | Business action | Use case | HTTP | Flow | Tests |
 |---|---|---|---|---|
-| Make a thumbnail | `MakeThumbnail` | `POST /v1/thumbnails` | [MakeThumbnail](#makethumbnail) | `service/thumbnail_test.go`, `domain/thumbnail_test.go`, `httpapi/server_test.go`, `application/docs_test.go` |
+| Make a thumbnail | `MakeThumbnail` | `POST /v1/thumbnails` | [MakeThumbnail](#makethumbnail) | `service/test/thumbnail_test.go`, `domain/test/thumbnail_test.go`, `httpapi/test/server_test.go`, `application/test/docs_test.go` |
 
 ## Operations
 
@@ -358,6 +361,7 @@ Any replica can serve any request, so the service scales by adding replicas and 
 |---|---|---|
 | A rule about box sizes, images or fitting | `internal/domain` | [Limits](#limits) and [Errors](#errors) here, `api/openapi.yaml` |
 | A step of the job, or a format | `internal/service` | the [flow](#makethumbnail) |
+| How pixels are scaled or how an upload is read | `pkg/imaging`, `pkg/upload`, with tests in their `test/` folders | nothing else, unless a reason or a limit changes |
 | A route, parameter or status code | `internal/adapter/inbound/httpapi` | `api/openapi.yaml`, [Use the API](#use-the-api), the [examples](#examples) |
 | A setting | `configs` | [Configuration](#configuration) |
 | A new dependency, such as a store or another service | an outbound port and adapter, wired in `internal/application` | [Boundaries](#boundaries), the depguard rules in `.golangci.yml`, operations |
@@ -370,7 +374,7 @@ Callers ask for WebP uploads. Go's standard library has no WebP decoder, and `go
 
 With the PNG answer, the change touches:
 
-1. `internal/domain`: a `WebP` format, `ParseFormat("webp")`, and the output format of each input format, with tests in `thumbnail_test.go`. The message of `ErrUnsupportedImage` names the new format.
+1. `internal/domain`: a `WebP` format, `ParseFormat("webp")`, and the output format of each input format, with tests in `domain/test/thumbnail_test.go`. The message of `ErrUnsupportedImage` names the new format.
 2. `internal/service`: a blank import of `golang.org/x/image/webp` so that `image.Decode` reads WebP, the output format from the domain, and a test with a small WebP file. The service's depguard allow list in `.golangci.yml` gains the module, which makes the new dependency a reviewed decision.
 3. `api/openapi.yaml`: `image/webp` as a request body type.
 4. This page: the glossary's format row, the `UNSUPPORTED_IMAGE` row and its example, whose message changes, and an example of a WebP upload.
